@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import dotenv from 'dotenv'
 import { hashPassword, normalizeEmail, validatePassword } from '../auth/authService.js'
-import { createDatabase, createKunciStore } from '../services/sqliteStore.js'
+import { createConfiguredStore, resolveSqliteFilename } from '../services/storeFactory.js'
 
 const serverDirectory = dirname(dirname(fileURLToPath(import.meta.url)))
 dotenv.config({ path: path.join(serverDirectory, '.env') })
@@ -22,20 +22,22 @@ if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
 const passwordError = validatePassword(password)
 if (passwordError) throw new Error(passwordError)
 
-const store = createKunciStore(createDatabase(path.join(serverDirectory, 'data', 'kunci.sqlite')))
+const { store, close } = await createConfiguredStore({
+  sqliteFilename: resolveSqliteFilename(serverDirectory),
+})
 try {
-  if (store.listAdminUsers().some((user) => user.role === 'SUPER_ADMIN' && user.active)) {
+  if ((await store.listAdminUsers()).some((user) => user.role === 'SUPER_ADMIN' && user.active)) {
     throw new Error('An active SUPER_ADMIN already exists; bootstrap is only for initial setup.')
   }
-  const user = store.createAdminUser({
+  const user = await store.createAdminUser({
     id: randomUUID(),
     email,
     passwordHash: await hashPassword(password),
     role: 'SUPER_ADMIN',
     forcePasswordChange: false,
   })
-  store.writeAuditLog(user.id, 'bootstrap.super_admin_created', 'user', user.id, { email: user.email })
+  await store.writeAuditLog(user.id, 'bootstrap.super_admin_created', 'user', user.id, { email: user.email })
   console.log(`Initial SUPER_ADMIN account created for ${user.email}.`)
 } finally {
-  store.close()
+  await close()
 }

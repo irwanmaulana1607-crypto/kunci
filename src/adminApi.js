@@ -1,3 +1,5 @@
+import { apiUrl } from './apiUrl.js'
+
 let csrfToken = ''
 
 export function setAdminCsrfToken(token) {
@@ -10,11 +12,13 @@ export async function adminApi(path, options = {}) {
   if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && csrfToken) {
     headers.set('X-CSRF-Token', csrfToken)
   }
+  const targetUrl = apiUrl(path)
+  const credentials = /^https?:\/\//i.test(targetUrl) ? 'include' : 'same-origin'
   let response
   try {
-    response = await fetch(path, { ...options, method, headers, credentials: 'same-origin' })
+    response = await fetch(targetUrl, { ...options, method, headers, credentials })
   } catch {
-    throw new Error('API lokal tidak dapat dihubungi. Jalankan npm run dev:full dari folder kunci.')
+    throw new Error('Server admin tidak dapat dihubungi. Periksa koneksi Anda lalu coba lagi.')
   }
   const text = await response.text()
   let result

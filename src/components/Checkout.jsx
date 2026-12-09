@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
+import { apiUrl } from '../apiUrl.js'
 
 const formatPrice = (amount) => `Rp${amount.toLocaleString('id-ID')}`
 
@@ -15,9 +16,9 @@ const emptyCustomer = {
 async function requestJson(path, options) {
   let response
   try {
-    response = await fetch(path, options)
+    response = await fetch(apiUrl(path), options)
   } catch {
-    throw new Error('Server pembayaran tidak dapat dihubungi. Jalankan npm run dev:full dari folder kunci.')
+    throw new Error('Server pembayaran tidak dapat dihubungi. Periksa koneksi Anda lalu coba lagi.')
   }
 
   const body = await response.text()
@@ -27,7 +28,7 @@ async function requestJson(path, options) {
       result = JSON.parse(body)
     } catch {
       if (!response.ok) {
-        throw new Error(`Server pembayaran tidak tersedia (HTTP ${response.status}). Jalankan npm run dev:full dari folder kunci.`)
+        throw new Error(`Server pembayaran tidak tersedia (HTTP ${response.status}). Silakan coba lagi.`)
       }
       throw new Error('Server pembayaran mengirim respons yang tidak valid. Coba lagi.')
     }
@@ -40,7 +41,7 @@ async function requestJson(path, options) {
       throw error
     }
     if (response.status >= 500) {
-      throw new Error(`Backend pembayaran gagal merespons (HTTP ${response.status}). Pastikan server aktif dengan npm run dev:full.`)
+      throw new Error(`Layanan pembayaran sedang bermasalah (HTTP ${response.status}). Silakan coba beberapa saat lagi.`)
     }
     throw new Error(`Permintaan pembayaran gagal (HTTP ${response.status}). Coba lagi.`)
   }

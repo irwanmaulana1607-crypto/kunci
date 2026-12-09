@@ -68,12 +68,14 @@ export async function hashPassword(password) {
 
 export function createAuthService({ store, isProduction = process.env.NODE_ENV === 'production' }) {
   const cookieName = isProduction ? '__Host-kunci_admin' : 'kunci_admin'
-  const allowedOrigins = new Set(
-    (process.env.FRONTEND_ORIGINS || process.env.FRONTEND_ORIGIN || 'http://localhost:5180,http://localhost:5173')
-      .split(',')
-      .map((origin) => origin.trim())
-      .filter(Boolean),
-  )
+  const configuredOrigins = (process.env.FRONTEND_ORIGINS || process.env.FRONTEND_ORIGIN || '')
+    .split(',')
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
+    .filter(Boolean)
+  const fallbackOrigins = process.env.FRONTEND_URL?.trim()
+    ? [process.env.FRONTEND_URL.trim().replace(/\/+$/, '')]
+    : ['http://localhost:5180', 'http://localhost:5173']
+  const allowedOrigins = new Set(configuredOrigins.length > 0 ? configuredOrigins : fallbackOrigins)
 
   function setSessionCookie(response, token) {
     appendCookie(response, cookieName, token, { secure: isProduction })
@@ -83,17 +85,17 @@ export function createAuthService({ store, isProduction = process.env.NODE_ENV =
     appendCookie(response, cookieName, '', { secure: isProduction, clear: true })
   }
 
-  function getCurrentSession(request) {
+  async function getCurrentSession(request) {
     const token = readCookies(request)[cookieName]
     if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return undefined
     return store.getAdminSession(hash(token))
   }
 
-  function createSession(userId = null) {
+  async function createSession(userId = null) {
     const token = randomBytes(32).toString('base64url')
     const csrfToken = randomBytes(32).toString('base64url')
     const createdAt = new Date()
-    store.createAdminSession({
+    await store.createAdminSession({
       tokenHash: hash(token),
       userId,
       csrfHash: hash(csrfToken),
@@ -103,18 +105,18 @@ export function createAuthService({ store, isProduction = process.env.NODE_ENV =
     return { token, csrfToken, tokenHash: hash(token) }
   }
 
-  function rotateCsrf(session) {
+  async function rotateCsrf(session) {
     const csrfToken = randomBytes(32).toString('base64url')
-    store.updateAdminSessionCsrf(session.tokenHash, hash(csrfToken))
+    await store.updateAdminSessionCsrf(session.tokenHash, hash(csrfToken))
     return csrfToken
   }
 
   async function loadSession(request, response) {
-    store.deleteExpiredAdminSessions()
-    const session = getCurrentSession(request)
+    await store.deleteExpiredAdminSessions()
+    const session = await getCurrentSession(request)
     if (!session) return undefined
     if (Date.parse(session.expiresAt) <= Date.now() || (session.userId && !session.user?.active)) {
-      store.deleteAdminSession(session.tokenHash)
+      await store.deleteAdminSession(session.tokenHash)
       clearSessionCookie(response)
       return undefined
     }
@@ -133,19 +135,23 @@ export function createAuthService({ store, isProduction = process.env.NODE_ENV =
     }
   }
 
-  function requireCsrf(request, response, next) {
-    const session = request.adminSession || getCurrentSession(request)
-    const token = request.get('X-CSRF-Token')
-    const origin = request.get('Origin')
-    if ((origin && !allowedOrigins.has(origin))
-      || !session
-      || Date.parse(session.expiresAt) <= Date.now()
-      || typeof token !== 'string'
-      || !equalHash(hash(token), session.csrfHash)) {
-      return response.status(403).json({ error: 'Token keamanan tidak valid. Muat ulang halaman dan coba lagi.', code: 'CSRF_INVALID' })
+  async function requireCsrf(request, response, next) {
+    try {
+      const session = request.adminSession || await getCurrentSession(request)
+      const token = request.get('X-CSRF-Token')
+      const origin = request.get('Origin')
+      if ((origin && !allowedOrigins.has(origin))
+        || !session
+        || Date.parse(session.expiresAt) <= Date.now()
+        || typeof token !== 'string'
+        || !equalHash(hash(token), session.csrfHash)) {
+        return response.status(403).json({ error: 'Token keamanan tidak valid. Muat ulang halaman dan coba lagi.', code: 'CSRF_INVALID' })
+      }
+      request.adminSession = session
+      return next()
+    } catch (error) {
+      return next(error)
     }
-    request.adminSession = session
-    return next()
   }
 
   function requirePasswordUpdated(request, response, next) {
@@ -159,11 +165,11 @@ export function createAuthService({ store, isProduction = process.env.NODE_ENV =
     try {
       const existing = await loadSession(request, response)
       if (existing) {
-        const csrfToken = rotateCsrf(existing)
+        const csrfToken = await rotateCsrf(existing)
         setSessionCookie(response, readCookies(request)[cookieName])
         return response.json({ csrfToken })
       }
-      const session = createSession()
+      const session = await createSession()
       setSessionCookie(response, session.token)
       return response.json({ csrfToken: session.csrfToken })
     } catch (error) {
@@ -173,31 +179,31 @@ export function createAuthService({ store, isProduction = process.env.NODE_ENV =
 
   async function login(request, response, next) {
     try {
-      const currentSession = getCurrentSession(request)
+      const currentSession = await getCurrentSession(request)
       const email = typeof request.body?.email === 'string' ? normalizeEmail(request.body.email) : ''
       const password = typeof request.body?.password === 'string' ? request.body.password : ''
       const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 254
       if (!validEmail || password.length === 0 || Buffer.byteLength(password, 'utf8') > PASSWORD_MAX_BYTES) {
-        store.writeAuditLog(null, 'login.failed', 'authentication', null, { reason: 'invalid_credentials' })
+        await store.writeAuditLog(null, 'login.failed', 'authentication', null, { reason: 'invalid_credentials' })
         return response.status(401).json({ error: 'Email atau kata sandi tidak valid.' })
       }
-      const user = store.getAdminCredentialByEmail(email)
+      const user = await store.getAdminCredentialByEmail(email)
       if (!user && !dummyPasswordHashPromise) {
         dummyPasswordHashPromise = bcrypt.hash(randomBytes(32).toString('hex'), 12)
       }
       const storedHash = user?.passwordHash || await dummyPasswordHashPromise
       const passwordMatches = await bcrypt.compare(password, storedHash)
       if (!user || !user.active || !passwordMatches) {
-        store.writeAuditLog(user?.id || null, 'login.failed', 'authentication', user?.id || null, { reason: 'invalid_credentials' })
+        await store.writeAuditLog(user?.id || null, 'login.failed', 'authentication', user?.id || null, { reason: 'invalid_credentials' })
         return response.status(401).json({ error: 'Email atau kata sandi tidak valid.' })
       }
 
       const loggedInAt = new Date().toISOString()
-      store.updateAdminLastLogin(user.id, loggedInAt)
-      if (currentSession) store.deleteAdminSession(currentSession.tokenHash)
-      const session = createSession(user.id)
+      await store.updateAdminLastLogin(user.id, loggedInAt)
+      if (currentSession) await store.deleteAdminSession(currentSession.tokenHash)
+      const session = await createSession(user.id)
       setSessionCookie(response, session.token)
-      store.writeAuditLog(user.id, 'login.succeeded', 'authentication', user.id)
+      await store.writeAuditLog(user.id, 'login.succeeded', 'authentication', user.id)
       return response.json({ user: safeUser(user), csrfToken: session.csrfToken })
     } catch (error) {
       return next(error)
@@ -207,8 +213,8 @@ export function createAuthService({ store, isProduction = process.env.NODE_ENV =
   async function logout(request, response, next) {
     try {
       const session = request.adminSession
-      store.writeAuditLog(session.user.id, 'logout', 'authentication', session.user.id)
-      store.deleteAdminSession(session.tokenHash)
+      await store.writeAuditLog(session.user.id, 'logout', 'authentication', session.user.id)
+      await store.deleteAdminSession(session.tokenHash)
       clearSessionCookie(response)
       return response.status(204).end()
     } catch (error) {
@@ -223,17 +229,17 @@ export function createAuthService({ store, isProduction = process.env.NODE_ENV =
       if (errorMessage || typeof currentPassword !== 'string') {
         return response.status(400).json({ error: errorMessage || 'Kata sandi saat ini wajib diisi.' })
       }
-      const user = store.getAdminCredentialById(request.adminUser.id)
+      const user = await store.getAdminCredentialById(request.adminUser.id)
       if (!user || !(await bcrypt.compare(currentPassword, user.passwordHash))) {
         return response.status(400).json({ error: 'Kata sandi saat ini tidak sesuai.' })
       }
       const passwordHash = await hashPassword(newPassword)
-      store.updateAdminPassword(user.id, passwordHash)
-      store.deleteAdminSessionsForUser(user.id)
-      const session = createSession(user.id)
+      await store.updateAdminPassword(user.id, passwordHash)
+      await store.deleteAdminSessionsForUser(user.id)
+      const session = await createSession(user.id)
       setSessionCookie(response, session.token)
-      store.writeAuditLog(user.id, 'password.changed', 'user', user.id)
-      const nextUser = store.getAdminCredentialById(user.id)
+      await store.writeAuditLog(user.id, 'password.changed', 'user', user.id)
+      const nextUser = await store.getAdminCredentialById(user.id)
       return response.json({ user: safeUser(nextUser), csrfToken: session.csrfToken })
     } catch (error) {
       return next(error)

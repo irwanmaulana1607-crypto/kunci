@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import gsap from 'gsap'
 import { ScrollTrigger } from 'gsap/ScrollTrigger'
 import { WORKFLOW, FEATURES, STATUSES, CANCELLED } from './data.js'
+import { apiUrl } from './apiUrl.js'
 import Checkout from './components/Checkout.jsx'
 
 gsap.registerPlugin(ScrollTrigger)
@@ -339,9 +340,9 @@ export default function Home() {
 
   useEffect(() => {
     let active = true
-    fetch('/api/catalog')
+    fetch(apiUrl('/api/catalog'))
       .then(async (response) => {
-        if (!response.ok) throw new Error('Katalog tidak dapat dimuat. Pastikan backend berjalan.')
+        if (!response.ok) throw new Error('Katalog tidak dapat dimuat saat ini. Silakan coba lagi.')
         const result = await response.json()
         if (!Array.isArray(result)) throw new Error('Data katalog tidak valid.')
         if (active) setCatalog(result)

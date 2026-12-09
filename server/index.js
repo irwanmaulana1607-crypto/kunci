@@ -5,7 +5,7 @@ import dotenv from 'dotenv'
 import midtransClient from 'midtrans-client'
 import { createApp } from './app.js'
 import { createEmailService } from './services/emailService.js'
-import { createDatabase, createKunciStore } from './services/sqliteStore.js'
+import { createConfiguredStore, resolveSqliteFilename } from './services/storeFactory.js'
 
 dotenv.config({ path: fileURLToPath(new URL('./.env', import.meta.url)) })
 
@@ -34,11 +34,49 @@ const snap = new midtransClient.Snap({
   clientKey,
 })
 const serverDirectory = dirname(fileURLToPath(import.meta.url))
-const database = createDatabase(path.join(serverDirectory, 'data', 'kunci.sqlite'))
-const store = createKunciStore(database)
+let configuredStore
+try {
+  configuredStore = await createConfiguredStore({
+    sqliteFilename: resolveSqliteFilename(serverDirectory),
+  })
+} catch (error) {
+  const errorName = typeof error?.name === 'string' && /^[A-Za-z][A-Za-z0-9_]*$/.test(error.name)
+    ? error.name
+    : 'UnknownError'
+  const errorCode = typeof error?.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(error.code)
+    ? error.code
+    : undefined
+  console.error('[server] database initialization failed', { errorName, errorCode })
+  throw new Error('Database initialization failed.')
+}
+const { store, close } = configuredStore
 const emailService = createEmailService({ store })
 const app = createApp({ snap, clientKey, serverKey, frontendUrl, store, emailService })
 
-app.listen(port, () => {
+const server = app.listen(port, '0.0.0.0', () => {
   console.log(`[server] Midtrans Sandbox and protected admin APIs listening on port ${port}`)
 })
+
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.once(signal, () => {
+    server.close(async (error) => {
+      if (error) {
+        console.error('[server] HTTP shutdown failed', {
+          errorName: typeof error.name === 'string' && /^[A-Za-z][A-Za-z0-9_]*$/.test(error.name)
+            ? error.name
+            : 'UnknownError',
+        })
+      }
+      try {
+        await close()
+      } catch (closeError) {
+        console.error('[server] database shutdown failed', {
+          errorName: typeof closeError?.name === 'string' && /^[A-Za-z][A-Za-z0-9_]*$/.test(closeError.name)
+            ? closeError.name
+            : 'UnknownError',
+        })
+        process.exitCode = 1
+      }
+    })
+  })
+}

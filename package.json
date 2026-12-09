@@ -8,6 +8,7 @@
     "server": "node server/index.js",
     "dev:full": "concurrently --kill-others-on-fail \"npm run server\" \"npm run dev\"",
     "admin:bootstrap": "node server/scripts/bootstrap-admin.js",
+    "db:migrate:postgres": "node server/scripts/migrate-sqlite-to-postgres.js",
     "email:test": "node server/scripts/smtp-check.js",
     "email:retry": "node server/scripts/retry-payment-email.js",
     "build": "vite build",
@@ -25,6 +26,7 @@
     "helmet": "^8.3.1",
     "midtrans-client": "^1.4.3",
     "nodemailer": "^10.6.6",
+    "pg": "^8.23.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },

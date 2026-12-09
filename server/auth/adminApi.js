@@ -10,18 +10,21 @@ export function createAdminApi({ store, isProduction = process.env.NODE_ENV === 
     skipSuccessfulRequests: true,
     standardHeaders: 'draft-8',
     legacyHeaders: false,
-    handler: (_request, response) => {
-      store.writeAuditLog(null, 'login.failed', 'authentication', null, { reason: 'rate_limited' })
+    handler: async (_request, response) => {
+      await store.writeAuditLog(null, 'login.failed', 'authentication', null, { reason: 'rate_limited' })
       return response.status(429).json({
         error: 'Terlalu banyak percobaan masuk. Coba lagi dalam 15 menit.',
         code: 'LOGIN_RATE_LIMITED',
       })
     },
   }
+  const createRateLimitStore = () => store.createRateLimitStore
+    ? store.createRateLimitStore()
+    : new SqliteRateLimitStore(store.db)
   const ipLoginLimiter = rateLimit({
     ...loginRateLimitOptions,
     limit: 50,
-    store: new SqliteRateLimitStore(store.db),
+    store: createRateLimitStore(),
   })
   const accountLoginLimiter = rateLimit({
     ...loginRateLimitOptions,
@@ -32,7 +35,7 @@ export function createAdminApi({ store, isProduction = process.env.NODE_ENV === 
         : ''
       return `${ipKeyGenerator(request.ip)}:${email}`
     },
-    store: new SqliteRateLimitStore(store.db),
+    store: createRateLimitStore(),
   })
   const loginLimiter = (request, response, next) => ipLoginLimiter(request, response, (error) => {
     if (error) return next(error)

@@ -39,7 +39,7 @@ function normalizeText(value, label, pattern, maxLength) {
   return normalized
 }
 
-function validateCreateRequest(body, store) {
+async function validateCreateRequest(body, store) {
   if (!body || typeof body !== 'object' || Array.isArray(body) || !UUID_PATTERN.test(body.checkoutId || '')) {
     throw new HttpError(400, 'Permintaan checkout tidak valid.')
   }
@@ -48,14 +48,14 @@ function validateCreateRequest(body, store) {
   }
 
   const seenVariants = new Set()
-  const items = body.items.map((item) => {
+  const items = await Promise.all(body.items.map(async (item) => {
     if (!item || typeof item !== 'object' || Array.isArray(item)) {
       throw new HttpError(400, 'Daftar produk tidak valid.')
     }
     if (!Number.isSafeInteger(item.quantity) || item.quantity < 1 || item.quantity > 99) {
       throw new HttpError(400, 'Jumlah produk harus antara 1 dan 99.')
     }
-    const variant = store.getVariant(item.variantId || item.productId)
+    const variant = await store.getVariant(item.variantId || item.productId)
     if (!variant) throw new HttpError(400, 'Produk atau varian tidak dikenal.')
     if (seenVariants.has(variant.variantId)) {
       throw new HttpError(400, 'Varian produk hanya boleh dicantumkan satu kali.')
@@ -70,7 +70,7 @@ function validateCreateRequest(body, store) {
       quantity: item.quantity,
       unitPrice: variant.unitPrice,
     }
-  })
+  }))
 
   const customer = body.customer
   if (!customer || typeof customer !== 'object' || Array.isArray(customer)) {
@@ -163,7 +163,7 @@ function mapPaymentStatus(remote) {
   return 'review_required'
 }
 
-function applyRemoteStatus(order, remote, store) {
+async function applyRemoteStatus(order, remote, store) {
   const transactionStatus = String(remote.transaction_status || '').toLowerCase()
   const fraudStatus = typeof remote.fraud_status === 'string' ? remote.fraud_status : null
   const paymentStatus = mapPaymentStatus(remote)
@@ -183,9 +183,9 @@ function applyRemoteStatus(order, remote, store) {
   order.paymentStatus = paymentStatus
   if (paymentMethod) order.paymentMethod = paymentMethod
 
-  if (paymentStatus === 'paid') store.commitReservation(order.orderId)
-  if (finalFailure.has(paymentStatus)) store.releaseOrderReservation(order.orderId)
-  store.persist(order)
+  if (paymentStatus === 'paid') await store.commitReservation(order.orderId)
+  if (finalFailure.has(paymentStatus)) await store.releaseOrderReservation(order.orderId)
+  await store.persist(order)
 }
 
 function isMidtransNotFound(error) {
@@ -226,12 +226,12 @@ export function createPaymentRouter({
 
   router.post('/create', async (request, response, next) => {
     try {
-      const checkout = validateCreateRequest(request.body, store)
+      const checkout = await validateCreateRequest(request.body, store)
       const amount = checkout.items.reduce((total, item) => total + item.unitPrice * item.quantity, 0)
       const requestHash = createHash('sha256')
         .update(JSON.stringify({ items: checkout.items, customer: checkout.customer }))
         .digest('hex')
-      const existingOrder = store.getByCheckoutId(checkout.checkoutId)
+      const existingOrder = await store.getByCheckoutId(checkout.checkoutId)
 
       if (existingOrder) {
         if (existingOrder.requestHash !== requestHash) {
@@ -239,7 +239,7 @@ export function createPaymentRouter({
         }
         const pending = pendingCreations.get(checkout.checkoutId)
         if (pending) await pending
-        const refreshedOrder = store.getByCheckoutId(checkout.checkoutId)
+        const refreshedOrder = await store.getByCheckoutId(checkout.checkoutId)
         if (!refreshedOrder?.snapToken) {
           throw new HttpError(409, 'Transaksi sebelumnya belum dapat dilanjutkan. Mulai checkout baru.')
         }
@@ -264,7 +264,7 @@ export function createPaymentRouter({
         createdAt: new Date().toISOString(),
         creationPromise: null,
       }
-      store.createPaymentOrder(order)
+      await store.createPaymentOrder(order)
 
       const creation = (async () => {
         try {
@@ -302,9 +302,9 @@ export function createPaymentRouter({
             throw new Error('Snap response did not contain a token.')
           }
           order.snapToken = transaction.token
-          store.persist(order)
+          await store.persist(order)
         } catch (error) {
-          store.failPaymentCreation(order)
+          await store.failPaymentCreation(order)
           console.error('[payment] Snap transaction creation failed', safeProviderDiagnostic(error))
           throw new HttpError(
             502,
@@ -331,7 +331,7 @@ export function createPaymentRouter({
     try {
       const { orderId } = request.params
       if (!ORDER_ID_PATTERN.test(orderId)) throw new HttpError(400, 'Nomor pesanan tidak valid.')
-      const order = store.get(orderId)
+      const order = await store.get(orderId)
       if (!order) throw new HttpError(404, 'Pesanan tidak ditemukan.')
 
       if (order.source === 'online' && order.paymentStatus === 'paid') {
@@ -345,16 +345,16 @@ export function createPaymentRouter({
         if (remote.order_id !== orderId || !sameAmount(order.amount, remote.gross_amount)) {
           throw new HttpError(502, 'Status transaksi tidak cocok dengan pesanan.')
         }
-        applyRemoteStatus(order, remote, store)
+        await applyRemoteStatus(order, remote, store)
       } catch (error) {
         if (!isMidtransNotFound(error)) {
           console.error('[payment] Midtrans status verification failed', safeProviderDiagnostic(error))
           throw error instanceof HttpError ? error : new HttpError(502, 'Status pembayaran belum dapat diperiksa.')
         }
       }
-      const currentOrder = store.get(orderId)
+      const currentOrder = await store.get(orderId)
       if (currentOrder?.paymentStatus === 'paid') await notifyPaidCustomer(orderId)
-      response.json(publicStatus(store.get(orderId)))
+      response.json(publicStatus(await store.get(orderId)))
     } catch (error) {
       next(error)
     }
@@ -374,7 +374,7 @@ export function createPaymentRouter({
       ) {
         throw new HttpError(400, 'Notifikasi transaksi tidak valid.')
       }
-      const order = store.get(notification.order_id)
+      const order = await store.get(notification.order_id)
       if (!order) throw new HttpError(404, 'Pesanan tidak ditemukan.')
       if (!verifySignature(notification, serverKey)) {
         throw new HttpError(401, 'Tanda tangan notifikasi tidak valid.')
@@ -383,8 +383,8 @@ export function createPaymentRouter({
         throw new HttpError(400, 'Jumlah transaksi tidak cocok dengan pesanan.')
       }
 
-      applyRemoteStatus(order, notification, store)
-      if (store.get(order.orderId)?.paymentStatus === 'paid') {
+      await applyRemoteStatus(order, notification, store)
+      if ((await store.get(order.orderId))?.paymentStatus === 'paid') {
         await notifyPaidCustomer(order.orderId)
       }
       response.json({ received: true })

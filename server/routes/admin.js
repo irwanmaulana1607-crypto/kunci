@@ -89,8 +89,8 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
     return next()
   })
 
-  router.get('/summary', requirePermission('dashboard:read'), (request, response) => {
-    const summary = store.getSummary()
+  router.get('/summary', requirePermission('dashboard:read'), async (request, response) => {
+    const summary = await store.getSummary()
     const visible = {}
     if (hasPermission(request.adminUser.role, 'products:read')) {
       Object.assign(visible, {
@@ -114,11 +114,11 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
     response.json(visible)
   })
 
-  router.get('/catalog', requirePermission('products:read'), (_request, response) => {
-    response.json(store.getCatalog({ includeInactive: true }))
+  router.get('/catalog', requirePermission('products:read'), async (_request, response) => {
+    response.json(await store.getCatalog({ includeInactive: true }))
   })
 
-  router.post('/products', requirePermission('products:write'), (request, response, next) => {
+  router.post('/products', requirePermission('products:write'), async (request, response, next) => {
     try {
       const body = request.body
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw invalid('Data produk tidak valid.')
@@ -136,14 +136,14 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
       if (!Number.isSafeInteger(minimumStock) || minimumStock < 0 || minimumStock > 100000) {
         throw invalid('Stok minimum tidak valid.')
       }
-      const product = store.createProduct({
+      const product = await store.createProduct({
         name: body.name.trim(),
         flavor: body.flavor.trim(),
         packageSize: body.packageSize.trim(),
         unitPrice: body.unitPrice,
         minimumStock,
       })
-      store.writeAuditLog(request.adminUser.id, 'product.created', 'product', product.id, {
+      await store.writeAuditLog(request.adminUser.id, 'product.created', 'product', product.id, {
         name: product.name,
         variantId: product.variants[0].variantId,
         flavor: product.variants[0].flavor,
@@ -156,7 +156,7 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
     }
   })
 
-  router.patch('/products/:productId', requirePermission('products:write'), (request, response, next) => {
+  router.patch('/products/:productId', requirePermission('products:write'), async (request, response, next) => {
     try {
       if (!PRODUCT_ID_PATTERN.test(request.params.productId)) throw invalid('ID produk tidak valid.')
       const body = request.body
@@ -173,9 +173,9 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
         changes.active = body.active
       }
       if (Object.keys(changes).length === 0) throw invalid('Tidak ada perubahan produk.')
-      const previous = store.getProduct(request.params.productId)
+      const previous = await store.getProduct(request.params.productId)
       if (!previous) throw storeError(404, 'Produk tidak ditemukan.', 'PRODUCT_NOT_FOUND')
-      const updated = store.updateProduct(request.params.productId, changes)
+      const updated = await store.updateProduct(request.params.productId, changes)
       const changedFields = Object.fromEntries(Object.keys(changes).map((key) => [
         key,
         { from: previous[key], to: updated[key] },
@@ -185,7 +185,7 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
         : !previous.active && updated.active
           ? 'product.activated'
           : 'product.updated'
-      store.writeAuditLog(
+      await store.writeAuditLog(
         request.adminUser.id,
         action,
         'product',
@@ -198,7 +198,7 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
     }
   })
 
-  router.post('/variants', requirePermission('products:write'), (request, response, next) => {
+  router.post('/variants', requirePermission('products:write'), async (request, response, next) => {
     try {
       const { productId, flavor, packageSize, unitPrice, minimumStock = 5, active = true } = request.body || {}
       if (typeof productId !== 'string' || !PRODUCT_ID_PATTERN.test(productId)) throw invalid('Produk tidak valid.')
@@ -213,14 +213,14 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
         throw invalid('Stok minimum tidak valid.')
       }
       if (typeof active !== 'boolean') throw invalid('Status varian tidak valid.')
-      const variant = store.addVariant(productId, {
+      const variant = await store.addVariant(productId, {
         flavor: flavor.trim(),
         packageSize: packageSize.trim(),
         unitPrice,
         minimumStock,
         active,
       })
-      store.writeAuditLog(request.adminUser.id, 'product.variant_created', 'variant', variant.variantId, {
+      await store.writeAuditLog(request.adminUser.id, 'product.variant_created', 'variant', variant.variantId, {
         productId,
         flavor: variant.flavor,
         packageSize: variant.packageSize,
@@ -232,7 +232,7 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
     }
   })
 
-  router.patch('/variants/:variantId', requirePermission('products:write'), (request, response, next) => {
+  router.patch('/variants/:variantId', requirePermission('products:write'), async (request, response, next) => {
     try {
       if (!VARIANT_ID_PATTERN.test(request.params.variantId)) throw invalid('ID varian tidak valid.')
       const body = request.body
@@ -263,9 +263,9 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
         changes.minimumStock = body.minimumStock
       }
       if (Object.keys(changes).length === 0) throw invalid('Tidak ada perubahan varian.')
-      const previous = store.getVariant(request.params.variantId)
-      const updated = store.updateVariant(request.params.variantId, changes)
-      store.writeAuditLog(request.adminUser.id, 'product.variant_updated', 'variant', updated.variantId, {
+      const previous = await store.getVariant(request.params.variantId)
+      const updated = await store.updateVariant(request.params.variantId, changes)
+      await store.writeAuditLog(request.adminUser.id, 'product.variant_updated', 'variant', updated.variantId, {
         changes: Object.fromEntries(Object.keys(changes).map((key) => [
           key,
           { from: previous[key], to: updated[key] },
@@ -277,7 +277,7 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
     }
   })
 
-  router.post('/variants/:variantId/movements', requirePermission('inventory:write'), (request, response, next) => {
+  router.post('/variants/:variantId/movements', requirePermission('inventory:write'), async (request, response, next) => {
     try {
       if (!VARIANT_ID_PATTERN.test(request.params.variantId)) throw invalid('ID varian tidak valid.')
       const body = request.body
@@ -299,15 +299,15 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
       } else if (!Number.isSafeInteger(body.quantity) || body.quantity < 1 || body.quantity > 1000000) {
         throw invalid('Jumlah mutasi harus lebih dari nol.')
       }
-      const previous = store.getVariant(request.params.variantId)
-      const updated = store.adjustStock(request.params.variantId, {
+      const previous = await store.getVariant(request.params.variantId)
+      const updated = await store.adjustStock(request.params.variantId, {
         type: body.type,
         quantity: body.quantity,
         targetStock: body.targetStock,
         reason: body.reason.trim(),
         createdBy: request.adminUser.id,
       })
-      store.writeAuditLog(request.adminUser.id, 'inventory.stock_changed', 'variant', updated.variantId, {
+      await store.writeAuditLog(request.adminUser.id, 'inventory.stock_changed', 'variant', updated.variantId, {
         type: body.type,
         quantity: body.type === 'adjustment' ? Math.abs(updated.stock - previous.stock) : body.quantity,
         previousStock: previous.stock,
@@ -320,7 +320,7 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
     }
   })
 
-  router.get('/movements', requirePermission('inventory:read'), (request, response, next) => {
+  router.get('/movements', requirePermission('inventory:read'), async (request, response, next) => {
     try {
       const limit = request.query.limit === undefined ? 50 : Number(request.query.limit)
       if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw invalid('Batas riwayat tidak valid.')
@@ -329,29 +329,29 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
         if (typeof variantId !== 'string' || !VARIANT_ID_PATTERN.test(variantId)) {
           throw invalid('Filter varian tidak valid.')
         }
-        if (!store.getVariant(variantId)) throw storeError(404, 'Varian tidak ditemukan.', 'VARIANT_NOT_FOUND')
+        if (!await store.getVariant(variantId)) throw storeError(404, 'Varian tidak ditemukan.', 'VARIANT_NOT_FOUND')
       }
-      response.json(store.getMovements(limit, variantId))
+      response.json(await store.getMovements(limit, variantId))
     } catch (error) {
       next(error)
     }
   })
 
-  router.get('/partners', requirePermission('orders:read'), (request, response, next) => {
+  router.get('/partners', requirePermission('orders:read'), async (request, response, next) => {
     try {
       const search = typeof request.query.search === 'string' ? request.query.search.trim().slice(0, 120) : ''
       const status = typeof request.query.status === 'string' ? request.query.status : ''
       if (status && !['ACTIVE', 'INACTIVE'].includes(status)) throw invalid('Filter status mitra tidak valid.')
-      response.json(store.listPartners({ search, status }))
+      response.json(await store.listPartners({ search, status }))
     } catch (error) {
       next(error)
     }
   })
 
-  router.post('/partners', requirePermission('orders:write'), (request, response, next) => {
+  router.post('/partners', requirePermission('orders:write'), async (request, response, next) => {
     try {
-      const partner = store.createPartner({ id: randomUUID(), ...validatePartnerFields(request.body) })
-      store.writeAuditLog(request.adminUser.id, 'partner.created', 'partner', partner.id, {
+      const partner = await store.createPartner({ id: randomUUID(), ...validatePartnerFields(request.body) })
+      await store.writeAuditLog(request.adminUser.id, 'partner.created', 'partner', partner.id, {
         partnerCode: partner.partnerCode,
       })
       response.status(201).json(partner)
@@ -360,19 +360,19 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
     }
   })
 
-  router.patch('/partners/:partnerId', requirePermission('orders:write'), (request, response, next) => {
+  router.patch('/partners/:partnerId', requirePermission('orders:write'), async (request, response, next) => {
     try {
       const partnerId = request.params.partnerId
       if (!/^[a-z0-9_-]{3,80}$/i.test(partnerId)) throw invalid('ID mitra tidak valid.')
-      const previous = store.getPartner(partnerId)
+      const previous = await store.getPartner(partnerId)
       if (!previous) throw storeError(404, 'Mitra tidak ditemukan.', 'PARTNER_NOT_FOUND')
       const changes = validatePartnerFields(request.body, true)
       if (Object.keys(changes).length === 0) throw invalid('Tidak ada perubahan data mitra.')
-      const partner = store.updatePartner(partnerId, changes)
+      const partner = await store.updatePartner(partnerId, changes)
       const action = changes.status && changes.status !== previous.status
         ? changes.status === 'ACTIVE' ? 'partner.activated' : 'partner.deactivated'
         : 'partner.updated'
-      store.writeAuditLog(request.adminUser.id, action, 'partner', partner.id, {
+      await store.writeAuditLog(request.adminUser.id, action, 'partner', partner.id, {
         fields: Object.keys(changes),
       })
       response.json(partner)
@@ -381,7 +381,7 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
     }
   })
 
-  router.get('/orders', requirePermission('orders:read'), (request, response, next) => {
+  router.get('/orders', requirePermission('orders:read'), async (request, response, next) => {
     try {
       const search = typeof request.query.search === 'string' ? request.query.search.trim().slice(0, 120) : ''
       const status = typeof request.query.status === 'string' ? request.query.status : ''
@@ -389,13 +389,13 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
       const from = validateDate(request.query.from, 'Tanggal mulai')
       const to = validateDate(request.query.to, 'Tanggal akhir')
       if (from && to && from > to) throw invalid('Rentang tanggal tidak valid.')
-      response.json(store.listOrders({ search, status, from, to }))
+      response.json(await store.listOrders({ search, status, from, to }))
     } catch (error) {
       next(error)
     }
   })
 
-  router.post('/orders', requirePermission('orders:write'), (request, response, next) => {
+  router.post('/orders', requirePermission('orders:write'), async (request, response, next) => {
     try {
       const body = request.body
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw invalid('Data pesanan tidak valid.')
@@ -431,9 +431,9 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
         seen.add(item.variantId)
         return { variantId: item.variantId, quantity: item.quantity }
       })
-      const items = store.resolveItems(requestItems)
+      const items = await store.resolveItems(requestItems)
       const amount = items.reduce((total, item) => total + item.unitPrice * item.quantity, 0)
-      const order = store.createPartnerOrder({
+      const order = await store.createPartnerOrder({
         orderId: createOrderId(),
         partnerId,
         source: 'partner',
@@ -446,7 +446,7 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
         createdAt: new Date().toISOString(),
         createdBy: request.adminUser.id,
       })
-      store.writeAuditLog(request.adminUser.id, 'order.created', 'order', order.orderId, {
+      await store.writeAuditLog(request.adminUser.id, 'order.created', 'order', order.orderId, {
         amount: order.amount,
         itemCount: order.items.length,
       })
@@ -456,10 +456,10 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
     }
   })
 
-  router.get('/orders/:orderId', requirePermission('orders:read'), (request, response, next) => {
+  router.get('/orders/:orderId', requirePermission('orders:read'), async (request, response, next) => {
     try {
       if (!ORDER_ID_PATTERN.test(request.params.orderId)) throw invalid('Nomor pesanan tidak valid.')
-      const order = store.getOrderDetail(request.params.orderId)
+      const order = await store.getOrderDetail(request.params.orderId)
       if (!order || order.paymentStatus === 'creation_failed') {
         throw storeError(404, 'Pesanan tidak ditemukan.', 'ORDER_NOT_FOUND')
       }
@@ -469,15 +469,15 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
     }
   })
 
-  router.patch('/orders/:orderId/status', requirePermission('orders:write'), (request, response, next) => {
+  router.patch('/orders/:orderId/status', requirePermission('orders:write'), async (request, response, next) => {
     try {
       if (!ORDER_ID_PATTERN.test(request.params.orderId)) throw invalid('Nomor pesanan tidak valid.')
       if (!request.body || typeof request.body.status !== 'string') throw invalid('Status pesanan tidak valid.')
-      const previous = store.getOrderDetail(request.params.orderId)
+      const previous = await store.getOrderDetail(request.params.orderId)
       if (!previous) throw storeError(404, 'Pesanan tidak ditemukan.', 'ORDER_NOT_FOUND')
-      const order = store.updateFulfillmentStatus(request.params.orderId, request.body.status, request.adminUser.id)
+      const order = await store.updateFulfillmentStatus(request.params.orderId, request.body.status, request.adminUser.id)
       if (previous.fulfillmentStatus !== order.fulfillmentStatus) {
-        store.writeAuditLog(request.adminUser.id, 'order.status_changed', 'order', order.orderId, {
+        await store.writeAuditLog(request.adminUser.id, 'order.status_changed', 'order', order.orderId, {
           from: previous.fulfillmentStatus,
           to: order.fulfillmentStatus,
         })
@@ -488,19 +488,19 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
     }
   })
 
-  router.get('/sales', requirePermission('reports:read'), (request, response, next) => {
+  router.get('/sales', requirePermission('reports:read'), async (request, response, next) => {
     try {
       const from = validateDate(request.query.from, 'Tanggal mulai')
       const to = validateDate(request.query.to, 'Tanggal akhir')
       if (from && to && from > to) throw invalid('Rentang tanggal tidak valid.')
-      response.json(store.getSalesReport({ from, to }))
+      response.json(await store.getSalesReport({ from, to }))
     } catch (error) {
       next(error)
     }
   })
 
-  router.get('/staff', requirePermission('staff:manage'), (_request, response) => {
-    response.json(store.listAdminUsers())
+  router.get('/staff', requirePermission('staff:manage'), async (_request, response) => {
+    response.json(await store.listAdminUsers())
   })
 
   router.post('/staff', requirePermission('staff:manage'), async (request, response, next) => {
@@ -511,7 +511,7 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
         throw invalid('Email atau role akun tidak valid.')
       }
       const temporaryPassword = randomBytes(18).toString('base64url')
-      const user = store.createAdminUser({
+      const user = await store.createAdminUser({
         id: request.auth.newUserId(),
         email,
         passwordHash: await request.auth.hashPassword(temporaryPassword),
@@ -519,14 +519,14 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
         forcePasswordChange: true,
         createdBy: request.adminUser.id,
       })
-      store.writeAuditLog(request.adminUser.id, 'staff.created', 'user', user.id, { email, role })
+      await store.writeAuditLog(request.adminUser.id, 'staff.created', 'user', user.id, { email, role })
       response.status(201).json({ user, temporaryPassword })
     } catch (error) {
       next(error)
     }
   })
 
-  router.patch('/staff/:userId', requirePermission('staff:manage'), (request, response, next) => {
+  router.patch('/staff/:userId', requirePermission('staff:manage'), async (request, response, next) => {
     try {
       const { userId } = request.params
       const body = request.body
@@ -546,17 +546,17 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
       if (userId === request.adminUser.id) {
         throw storeError(400, 'Akun sendiri tidak dapat diubah dari pengelolaan staff.', 'SELF_UPDATE_NOT_ALLOWED')
       }
-      const previous = store.getAdminCredentialById(userId)
+      const previous = await store.getAdminCredentialById(userId)
       if (!previous) throw storeError(404, 'Akun admin tidak ditemukan.', 'ADMIN_NOT_FOUND')
-      const user = store.updateAdminUser(userId, changes)
+      const user = await store.updateAdminUser(userId, changes)
       if (changes.role && changes.role !== previous.role) {
-        store.writeAuditLog(request.adminUser.id, 'staff.role_changed', 'user', user.id, {
+        await store.writeAuditLog(request.adminUser.id, 'staff.role_changed', 'user', user.id, {
           from: previous.role,
           to: user.role,
         })
       }
       if (changes.active !== undefined && changes.active !== previous.active) {
-        store.writeAuditLog(request.adminUser.id, changes.active ? 'staff.activated' : 'staff.deactivated', 'user', user.id, {
+        await store.writeAuditLog(request.adminUser.id, changes.active ? 'staff.activated' : 'staff.deactivated', 'user', user.id, {
           email: user.email,
         })
       }
@@ -574,18 +574,18 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
       }
       const temporaryPassword = randomBytes(18).toString('base64url')
       const passwordHash = await request.auth.hashPassword(temporaryPassword)
-      const user = store.setTemporaryAdminPassword(userId, passwordHash)
-      store.writeAuditLog(request.adminUser.id, 'staff.password_reset', 'user', user.id)
+      const user = await store.setTemporaryAdminPassword(userId, passwordHash)
+      await store.writeAuditLog(request.adminUser.id, 'staff.password_reset', 'user', user.id)
       response.json({ user, temporaryPassword })
     } catch (error) {
       next(error)
     }
   })
 
-  router.get('/audit-logs', requirePermission('audit:read'), (request, response, next) => {
+  router.get('/audit-logs', requirePermission('audit:read'), async (request, response, next) => {
     const limit = request.query.limit === undefined ? 100 : Number(request.query.limit)
     if (!Number.isInteger(limit) || limit < 1 || limit > 200) return next(invalid('Batas audit log tidak valid.'))
-    return response.json(store.getAuditLogs(limit))
+    return response.json(await store.getAuditLogs(limit))
   })
 
   router.get('/settings', requirePermission('settings:read'), (request, response) => {
@@ -603,8 +603,8 @@ function createAuthenticationRouter({ auth, loginLimiter }) {
   const router = Router()
   router.get('/csrf', (request, response, next) => auth.issueCsrf(request, response, next))
   router.post('/login', loginLimiter, auth.requireCsrf, (request, response, next) => auth.login(request, response, next))
-  router.get('/session', auth.requireAuth, (request, response) => {
-    const csrfToken = auth.rotateCsrf(request.adminSession)
+  router.get('/session', auth.requireAuth, async (request, response) => {
+    const csrfToken = await auth.rotateCsrf(request.adminSession)
     response.json({ user: auth.safeUser(request.adminUser), csrfToken })
   })
   router.post('/logout', auth.requireAuth, auth.requireCsrf, (request, response, next) => auth.logout(request, response, next))

@@ -16,6 +16,7 @@ export function createApp({
   const app = express()
   const { router: adminRouter, auth } = createAdminApi({ store, isProduction })
   app.disable('x-powered-by')
+  if (isProduction) app.set('trust proxy', 1)
   app.use(helmet())
   app.use(cors({
     origin(origin, callback) {
@@ -29,8 +30,8 @@ export function createApp({
   app.get('/health', (_request, response) => {
     response.json({ status: 'ok', paymentMode: 'sandbox' })
   })
-  app.get('/api/catalog', (_request, response) => {
-    response.json(store.getCatalog({ includeInactive: false }))
+  app.get('/api/catalog', async (_request, response) => {
+    response.json(await store.getCatalog({ includeInactive: false }))
   })
   app.use('/api/admin', (_request, response, next) => {
     response.set('Cache-Control', 'no-store')

@@ -187,27 +187,27 @@ export function createEmailService({
 
   async function deliverPaymentNotification(orderId, retry) {
     if (!store) throw new Error('Penyimpanan email tidak tersedia.')
-    const order = store.get(orderId)
+    const order = await store.get(orderId)
     if (!order || order.source !== 'online' || order.paymentStatus !== 'paid') {
       return { status: 'SKIPPED' }
     }
 
-    const claim = store.claimPaymentEmail(orderId, { retry })
+    const claim = await store.claimPaymentEmail(orderId, { retry })
     if (!claim.claimed) return { status: claim.log?.status || 'SKIPPED' }
 
-    const fail = (message) => {
-      store.failPaymentEmail(claim.log.id, message)
+    const fail = async (message) => {
+      await store.failPaymentEmail(claim.log.id, message)
       return { status: 'FAILED' }
     }
-    const leavePending = (message) => {
-      store.notePaymentEmailError(claim.log.id, message)
+    const leavePending = async (message) => {
+      await store.notePaymentEmailError(claim.log.id, message)
       return { status: 'PENDING' }
     }
     if (!EMAIL_PATTERN.test(claim.log.recipientEmail)) {
-      return fail('Alamat email pelanggan tidak valid.')
+      return await fail('Alamat email pelanggan tidak valid.')
     }
     if (!transporter) {
-      return fail('Gmail SMTP belum dikonfigurasi.')
+      return await fail('Gmail SMTP belum dikonfigurasi.')
     }
 
     let result
@@ -224,7 +224,7 @@ export function createEmailService({
       const message = `Pengiriman Gmail SMTP gagal (${safeSmtpCode(error)}).`
       return definitelyRejectedBySmtp(error) ? fail(message) : leavePending(message)
     }
-    store.completePaymentEmail(claim.log.id, result.messageId)
+    await store.completePaymentEmail(claim.log.id, result.messageId)
     return { status: 'SENT' }
   }
 

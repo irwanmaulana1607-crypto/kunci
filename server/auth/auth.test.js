@@ -318,3 +318,29 @@ test('SUPER_ADMIN can manage accounts; temporary credentials require password ch
     body: { active: false },
   })).response.status, 400)
 })
+
+test('allowedOrigins falls back to FRONTEND_URL without trailing slash when FRONTEND_ORIGINS is unset', async (t) => {
+  const prevOrigins = process.env.FRONTEND_ORIGINS
+  const prevOrigin = process.env.FRONTEND_ORIGIN
+  const prevUrl = process.env.FRONTEND_URL
+  delete process.env.FRONTEND_ORIGINS
+  delete process.env.FRONTEND_ORIGIN
+  process.env.FRONTEND_URL = 'https://kunci.vercel.app/'
+  try {
+    const { baseUrl } = await startServer(t, 'SUPER_ADMIN', { isProduction: true })
+    const csrfResponse = await fetch(`${baseUrl}/api/admin/auth/csrf`)
+    assert.equal(csrfResponse.headers.get('access-control-allow-origin'), null)
+
+    const allowedCors = await fetch(`${baseUrl}/api/admin/auth/csrf`, {
+      headers: { Origin: 'https://kunci.vercel.app' },
+    })
+    assert.equal(allowedCors.headers.get('access-control-allow-origin'), 'https://kunci.vercel.app')
+  } finally {
+    if (prevOrigins === undefined) delete process.env.FRONTEND_ORIGINS
+    else process.env.FRONTEND_ORIGINS = prevOrigins
+    if (prevOrigin === undefined) delete process.env.FRONTEND_ORIGIN
+    else process.env.FRONTEND_ORIGIN = prevOrigin
+    if (prevUrl === undefined) delete process.env.FRONTEND_URL
+    else process.env.FRONTEND_URL = prevUrl
+  }
+})

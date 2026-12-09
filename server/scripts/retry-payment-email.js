@@ -3,7 +3,7 @@ import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import dotenv from 'dotenv'
 import { createEmailService } from '../services/emailService.js'
-import { createDatabase, createKunciStore } from '../services/sqliteStore.js'
+import { createConfiguredStore, resolveSqliteFilename } from '../services/storeFactory.js'
 
 dotenv.config({ path: fileURLToPath(new URL('../.env', import.meta.url)) })
 
@@ -13,7 +13,9 @@ if (!/^KUNCI-[A-Z0-9-]{8,40}$/.test(orderId || '')) {
   process.exitCode = 1
 } else {
   const serverDirectory = dirname(fileURLToPath(new URL('../index.js', import.meta.url)))
-  const store = createKunciStore(createDatabase(path.join(serverDirectory, 'data', 'kunci.sqlite')))
+  const { store, close } = await createConfiguredStore({
+    sqliteFilename: resolveSqliteFilename(serverDirectory),
+  })
   try {
     const result = await createEmailService({ store }).retryPaymentNotification(orderId)
     if (result.status === 'SENT') {
@@ -26,6 +28,6 @@ if (!/^KUNCI-[A-Z0-9-]{8,40}$/.test(orderId || '')) {
     console.error(error.message)
     process.exitCode = 1
   } finally {
-    store.close()
+    await close()
   }
 }

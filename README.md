@@ -1,6 +1,6 @@
 # KUNCI — Pedasan Kunchung
 
-React 18, Vite, Tailwind CSS, Express, Midtrans Snap Sandbox, and a local SQLite database.
+React 18, Vite, Tailwind CSS, Express, Midtrans Snap Sandbox, and SQLite locally or PostgreSQL when `DATABASE_URL` is configured.
 
 ## Run locally
 
@@ -31,24 +31,24 @@ try {
 }
 ```
 
-The password must be at least 12 characters and no more than 72 UTF-8 bytes. The bootstrap command writes only a bcrypt password hash, creates the user in the existing SQLite database, and refuses to create another SUPER_ADMIN while one is already active. Do not commit the bootstrap environment values or place them in frontend code. To create or reset staff accounts later, use **Staff Management** in the SUPER_ADMIN dashboard; the one-time temporary password is shown once, and the staff member must replace it at first login.
+The password must be at least 12 characters and no more than 72 UTF-8 bytes. The bootstrap command writes only a bcrypt password hash, creates the user in the configured database, and refuses to create another SUPER_ADMIN while one is already active. Do not commit the bootstrap environment values or place them in frontend code. To create or reset staff accounts later, use **Staff Management** in the SUPER_ADMIN dashboard; the one-time temporary password is shown once, and the staff member must replace it at first login.
 
-Admin sessions use random opaque tokens whose hashes are stored in SQLite, eight-hour expiry, HttpOnly/SameSite=Lax cookies, Secure cookies when `NODE_ENV=production`, CSRF tokens, login rate limiting, and security headers. Configure `FRONTEND_ORIGINS` to the exact trusted origins when deploying. The admin API checks role permissions on the server for every protected route:
+Admin sessions use random opaque tokens whose hashes are stored in the configured database, eight-hour expiry, HttpOnly/SameSite=Lax cookies, Secure cookies when `NODE_ENV=production`, CSRF tokens, login rate limiting, and security headers. Configure `FRONTEND_ORIGINS` to the exact trusted origins when deploying. The admin API checks role permissions on the server for every protected route:
 
 - `SUPER_ADMIN`: all admin functions and staff management.
 - `ADMIN`: product, inventory, order, sales-report, and audit-log access.
 - `INVENTORY_STAFF`: read products and manage stock only.
 - `ORDER_STAFF`: read and manage orders only.
 
-Admin routes share the backend port but require authentication and server-checked role permissions. A deployment needs a reverse proxy with HTTPS, the exact trusted frontend origin, and network restrictions; do not expose the Vite development server directly to the internet. This project still uses local SQLite and does not provide SSO, MFA, centralized identity, automated backups, or multi-region operation, so further deployment controls and operational review are required before treating it as a production enterprise service.
+Admin routes share the backend port but require authentication and server-checked role permissions. Do not expose the Vite development server directly to the internet. This project does not provide SSO, MFA, centralized identity, or multi-region operation, so further deployment controls and operational review are required before treating it as a production enterprise service.
 
 ## Product management
 
-SUPER_ADMIN and ADMIN users can manage products in **Produk**. Creating a product also creates its first flavor/package-size variant; additional variants can be added from the same page. Product names are unique, and a product cannot contain the same flavor and package size twice. Products and variants are deactivated rather than deleted, preserving inventory and order history. Active catalog data is served from SQLite to both the admin dashboard and customer catalog.
+SUPER_ADMIN and ADMIN users can manage products in **Produk**. Creating a product also creates its first flavor/package-size variant; additional variants can be added from the same page. Product names are unique, and a product cannot contain the same flavor and package size twice. Products and variants are deactivated rather than deleted, preserving inventory and order history. Active catalog data is served from the configured database to both the admin dashboard and customer catalog.
 
 ## Sandbox checkout and webhook
 
-The backend calculates transaction totals using the current SQLite variant prices and reserves stock before requesting a Snap token. Midtrans credentials and production mode are not changed by this feature.
+The backend calculates transaction totals using the current database variant prices and reserves stock before requesting a Snap token. Midtrans credentials and production mode are not changed by this feature.
 
 For Snap's **Kembali ke merchant** action, set the Sandbox Dashboard's **Settings → Snap Preference → System Settings → Finish Redirect URL** to the same URL as `FRONTEND_URL`. New Snap transactions also include this finish URL. Existing Snap tokens keep their original redirect configuration.
 
@@ -107,9 +107,33 @@ The local dashboard provides:
 
 The three current 250-gram variants are seeded with opening stock 0 and minimum stock 5. Existing SQLite rows are not reset when the server restarts.
 
+## Hosted deployment: Vercel, Render, and Neon
+
+The frontend is a Vercel Vite deployment. The Express API runs as a Render Node service and stores shared data in Neon PostgreSQL. Vercel's `/api/*` function proxies requests to Render so admin cookies remain same-origin. A Render free web service can sleep while idle, so the first request after inactivity may be slow.
+
+1. Create a Neon PostgreSQL database. Before starting the Render service, import the existing local database from the project directory:
+
+   ```powershell
+   $env:DATABASE_URL = Read-Host "Neon PostgreSQL connection string"
+   try {
+     npm run db:migrate:postgres -- --source server/data/kunci.sqlite
+     if ($LASTEXITCODE -ne 0) { throw "Database migration failed." }
+   } finally {
+     Remove-Item Env:DATABASE_URL -ErrorAction SilentlyContinue
+   }
+   ```
+
+   The importer makes a consistent SQLite snapshot, preserves IDs and history, refuses a non-empty PostgreSQL target by default, and verifies row counts. Do not use the paired `--replace-target --confirm-replace-target` flags unless you intentionally want to delete existing target rows. The local SQLite database is not modified.
+
+2. Deploy the frontend on Vercel with the repository root as the project root and note its site origin.
+3. Deploy the repository's `render.yaml` blueprint. Set `DATABASE_URL` to the same Neon connection string, `FRONTEND_URL` to the Vercel site origin, and `FRONTEND_ORIGINS` to the exact trusted Vercel origin(s). Add the Midtrans Sandbox keys and optional Gmail SMTP credentials directly in Render's environment settings.
+4. Set Vercel's `BACKEND_URL` to the Render service's HTTPS origin (for example, `https://kunci-api.onrender.com`, with no path), then redeploy. Configure Midtrans Sandbox's Payment Notification URL to the Render service's direct URL ending in `/api/payments/notification`. `FRONTEND_URL` should remain the Vercel origin so checkout returns to the hosted site.
+
+Never put database, Midtrans Server Key, Gmail App Password, or admin bootstrap credentials in frontend variables, source control, or chat. Production Midtrans payments are intentionally disabled; this deployment accepts Sandbox credentials only.
+
 ## Data storage and limitations
 
-The initial product catalog metadata is seeded from `shared/products.js`; product and variant definitions, partner directory, editable prices, stocks, stock movements, online payment orders, partner orders, order items, status history, email notification logs, admin users, sessions, login rate-limit counters, and audit logs are stored in `server/data/kunci.sqlite`. Migrations `server/migrations/001_admin_auth.sql` through `server/migrations/006_email_logs.sql` add their tables and indexes; startup also adds nullable actor and partner-reference columns idempotently. Existing partner orders are linked to a generated legacy directory entry by partner name and phone when possible; unmatched orders remain readable with their original details and number. Existing inventory history is retained; older movements have no actor attribution and are shown as not recorded. Products, variants, and partners are never hard-deleted by the admin interface. The database is local and is ignored by Git. SQLite persists across server restarts on this machine, but it is not shared with other machines and currently has no automated backup.
+The initial product catalog metadata is seeded from `shared/products.js`; product and variant definitions, partner directory, editable prices, stocks, stock movements, online payment orders, partner orders, order items, status history, email notification logs, admin users, sessions, login rate-limit counters, and audit logs are stored in SQLite by default or PostgreSQL when `DATABASE_URL` is set. Production startup requires `DATABASE_URL` to prevent data loss on an ephemeral host. SQLite migrations `server/migrations/001_admin_auth.sql` through `server/migrations/006_email_logs.sql` add their tables and indexes; the PostgreSQL schema is in `server/migrations/postgres/001_initial.sql`. Existing partner orders are linked to a generated legacy directory entry by partner name and phone when possible; unmatched orders remain readable with their original details and number. Existing inventory history is retained; older movements have no actor attribution and are shown as not recorded. Products, variants, and partners are never hard-deleted by the admin interface. The local SQLite database and PostgreSQL connection strings are not committed to Git. Configure backups and review the selected providers' free-tier limits before handling real orders.
 
 Audit events include login successes/failures, logout, product/price changes, stock changes, order creation/status changes, and staff account changes. Passwords, session tokens, and temporary passwords are not written to audit logs.
 
