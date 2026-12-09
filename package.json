@@ -1,27 +1,40 @@
 {
-  "name": "kunci",
-  "version": "2.0.0",
+  "name": "kunci-pedasan-kunchung",
   "private": true,
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "server": "node server/index.js",
+    "dev:full": "concurrently --kill-others-on-fail \"npm run server\" \"npm run dev\"",
+    "admin:bootstrap": "node server/scripts/bootstrap-admin.js",
+    "email:test": "node server/scripts/smtp-check.js",
+    "email:retry": "node server/scripts/retry-payment-email.js",
     "build": "vite build",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --test"
   },
   "dependencies": {
-    "gsap": "^3.15.1",
+    "bcryptjs": "^3.0.3",
+    "better-sqlite3": "^11.10.0",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.5",
+    "gsap": "^3.12.5",
+    "helmet": "^8.3.1",
+    "midtrans-client": "^1.4.3",
+    "nodemailer": "^10.6.6",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1",
-    "resend": "^6.40.1"
+    "react-dom": "^18.3.1"
   },
   "devDependencies": {
-    "@types/node": "^20.19.43",
-    "@vitejs/plugin-react": "^4.3.4",
+    "@vitejs/plugin-react": "^4.3.1",
     "autoprefixer": "^10.4.20",
-    "postcss": "^8.4.49",
-    "tailwindcss": "^3.4.17",
-    "typescript": "^7.0.2",
-    "vite": "^5.4.11"
+    "concurrently": "^9.2.5",
+    "nodemon": "^3.1.11",
+    "postcss": "^8.4.47",
+    "tailwindcss": "^3.4.14",
+    "vite": "^6.4.6"
   }
 }

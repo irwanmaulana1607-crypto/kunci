@@ -1,0 +1,32 @@
+export const PRODUCTS = Object.freeze([
+  Object.freeze({
+    id: 'keripik-kentang',
+    number: '01',
+    name: 'Keripik Kentang',
+    shape: '250 gram',
+    img: '/assets/keripik-bulat.webp',
+    tone: '#F6D9B0',
+    text: 'Keripik kentang renyah dengan bumbu pedas khas Pedasan Kunchung.',
+    unitPrice: 20000,
+  }),
+  Object.freeze({
+    id: 'bakso-goreng',
+    number: '02',
+    name: 'Bakso Goreng',
+    shape: '250 gram',
+    img: '/assets/keripik-lembaran.webp',
+    tone: '#F2C79A',
+    text: 'Bakso goreng gurih berbumbu pedas untuk teman santai.',
+    unitPrice: 20000,
+  }),
+  Object.freeze({
+    id: 'usus-goreng',
+    number: '03',
+    name: 'Usus Goreng',
+    shape: '250 gram',
+    img: '/assets/keripik-spiral.webp',
+    tone: '#EEB98A',
+    text: 'Usus goreng renyah dengan balutan bumbu pedas.',
+    unitPrice: 20000,
+  }),
+])
