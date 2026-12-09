@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import proxy from './[...path].js'
+import proxy from './proxy.js'
 
 function responseMock() {
   return {
@@ -67,6 +67,41 @@ test('same-origin API proxy forwards admin cookies and CSRF headers', async () =
     assert.equal(response.statusCode, 200)
     assert.equal(response.headers['set-cookie'], 'kunci_admin=token; HttpOnly; SameSite=Lax')
     assert.equal(response.body.toString(), '{"ok":true}')
+  } finally {
+    globalThis.fetch = previousFetch
+    if (previousBackendUrl === undefined) delete process.env.BACKEND_URL
+    else process.env.BACKEND_URL = previousBackendUrl
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV
+    else process.env.NODE_ENV = previousNodeEnv
+  }
+})
+
+test('same-origin API proxy reconstructs rewritten multi-segment paths and strips internal query param', async () => {
+  const previousBackendUrl = process.env.BACKEND_URL
+  const previousNodeEnv = process.env.NODE_ENV
+  const previousFetch = globalThis.fetch
+  process.env.BACKEND_URL = 'https://kunci-api.example'
+  process.env.NODE_ENV = 'production'
+  let upstreamUrl
+  globalThis.fetch = async (url) => {
+    upstreamUrl = url
+    return new Response('{"authenticated":false}', {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }
+
+  try {
+    const response = responseMock()
+    await proxy({
+      method: 'GET',
+      url: '/api/proxy?__proxyPath=admin/auth/session&tab=orders',
+      headers: { accept: 'application/json' },
+    }, response)
+
+    assert.equal(upstreamUrl, 'https://kunci-api.example/api/admin/auth/session?tab=orders')
+    assert.equal(response.statusCode, 200)
+    assert.equal(response.body.toString(), '{"authenticated":false}')
   } finally {
     globalThis.fetch = previousFetch
     if (previousBackendUrl === undefined) delete process.env.BACKEND_URL

@@ -4,11 +4,15 @@
   "outputDirectory": "dist",
   "installCommand": "npm ci",
   "functions": {
-    "api/[...path].js": {
+    "api/proxy.js": {
       "maxDuration": 60
     }
   },
   "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/proxy?__proxyPath=$1"
+    },
     {
       "source": "/((?!api/|assets/).*)",
       "destination": "/index.html"

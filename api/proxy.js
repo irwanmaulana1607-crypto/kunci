@@ -18,6 +18,30 @@ function getBackendOrigin() {
   return backend.origin
 }
 
+function resolveUpstreamPath(requestUrl) {
+  if (requestUrl.pathname === '/api/proxy') {
+    const rewritten = requestUrl.searchParams.get('__proxyPath')
+    if (!rewritten) return null
+    const cleanSubpath = rewritten.replace(/^\/+/, '')
+    if (!cleanSubpath || cleanSubpath.includes('..')) return null
+    const resolved = new URL(`/api/${cleanSubpath}`, 'https://kunci.invalid')
+    if (resolved.origin !== 'https://kunci.invalid'
+      || !resolved.pathname.startsWith('/api/')
+      || resolved.pathname === '/api/proxy') {
+      return null
+    }
+    const forwardedSearch = new URLSearchParams(requestUrl.searchParams)
+    forwardedSearch.delete('__proxyPath')
+    const query = forwardedSearch.toString()
+    return `${resolved.pathname}${query ? `?${query}` : ''}`
+  }
+
+  if (!requestUrl.pathname.startsWith('/api/')) {
+    return null
+  }
+  return `${requestUrl.pathname}${requestUrl.search}`
+}
+
 async function readBody(request) {
   const chunks = []
   let length = 0
@@ -42,7 +66,8 @@ export default async function proxy(request, response) {
 
   try {
     const requestUrl = new URL(request.url || '/', 'https://kunci.invalid')
-    if (!requestUrl.pathname.startsWith('/api/')) {
+    const upstreamPath = resolveUpstreamPath(requestUrl)
+    if (!upstreamPath) {
       response.status(404).end()
       return
     }
@@ -53,7 +78,7 @@ export default async function proxy(request, response) {
       if (typeof value === 'string') headers.set(name, value)
     }
     const body = ['GET', 'HEAD'].includes(request.method) ? undefined : await readBody(request)
-    const upstream = await fetch(`${getBackendOrigin()}${requestUrl.pathname}${requestUrl.search}`, {
+    const upstream = await fetch(`${getBackendOrigin()}${upstreamPath}`, {
       method: request.method,
       headers,
       body: body?.length ? body : undefined,
