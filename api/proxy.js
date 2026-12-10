@@ -1,5 +1,12 @@
+import midtransClient from 'midtrans-client'
+import { createApp } from '../server/app.js'
+import { createEmailService } from '../server/services/emailService.js'
+import { createConfiguredStore } from '../server/services/storeFactory.js'
+
 const MAX_BODY_BYTES = 16 * 1024
 const ALLOWED_METHODS = new Set(['GET', 'HEAD', 'POST', 'PATCH', 'OPTIONS'])
+
+let appPromise
 
 function getBackendOrigin() {
   const configured = process.env.BACKEND_URL
@@ -18,7 +25,7 @@ function getBackendOrigin() {
   return backend.origin
 }
 
-function resolveUpstreamPath(requestUrl) {
+export function resolveUpstreamPath(requestUrl) {
   if (requestUrl.pathname === '/api/proxy') {
     const rewritten = requestUrl.searchParams.get('__proxyPath')
     if (!rewritten) return null
@@ -57,7 +64,56 @@ async function readBody(request) {
   return Buffer.concat(chunks)
 }
 
-export default async function proxy(request, response) {
+async function buildExpressApp() {
+  const productionFlag = process.env.MIDTRANS_IS_PRODUCTION || 'false'
+  const serverKey = process.env.MIDTRANS_SERVER_KEY?.trim()
+  const clientKey = process.env.MIDTRANS_CLIENT_KEY?.trim()
+  const frontendUrl = process.env.FRONTEND_URL?.trim() || 'https://kunci-blue.vercel.app'
+  const databaseUrl = process.env.DATABASE_URL?.trim()
+  const isProduction = process.env.NODE_ENV === 'production' || process.env.VERCEL_ENV === 'production'
+
+  if (productionFlag !== 'false') {
+    throw new Error('Production payments are disabled. Set MIDTRANS_IS_PRODUCTION=false.')
+  }
+  if (!serverKey || !clientKey) {
+    throw new Error('MIDTRANS_SERVER_KEY and MIDTRANS_CLIENT_KEY must be configured using Sandbox keys.')
+  }
+  if (!serverKey.startsWith('SB-Mid-server-') || !clientKey.startsWith('SB-Mid-client-')) {
+    throw new Error('Only Midtrans Sandbox credentials are accepted.')
+  }
+  if (isProduction && !databaseUrl) {
+    throw new Error('DATABASE_URL must be configured in production.')
+  }
+
+  const snap = new midtransClient.Snap({
+    isProduction: false,
+    serverKey,
+    clientKey,
+  })
+  const { store } = await createConfiguredStore({ sqliteFilename: ':memory:' })
+  const emailService = createEmailService({ store })
+  return createApp({
+    snap,
+    clientKey,
+    serverKey,
+    frontendUrl,
+    store,
+    emailService,
+    isProduction,
+  })
+}
+
+async function getExpressApp() {
+  if (!appPromise) {
+    appPromise = buildExpressApp().catch((error) => {
+      appPromise = undefined
+      throw error
+    })
+  }
+  return appPromise
+}
+
+async function forwardToExternalBackend(request, response, upstreamPath) {
   if (!ALLOWED_METHODS.has(request.method)) {
     response.setHeader('Allow', [...ALLOWED_METHODS].join(', '))
     response.status(405).end()
@@ -65,13 +121,6 @@ export default async function proxy(request, response) {
   }
 
   try {
-    const requestUrl = new URL(request.url || '/', 'https://kunci.invalid')
-    const upstreamPath = resolveUpstreamPath(requestUrl)
-    if (!upstreamPath) {
-      response.status(404).end()
-      return
-    }
-
     const headers = new Headers()
     for (const name of ['accept', 'content-type', 'cookie', 'origin', 'x-csrf-token']) {
       const value = request.headers[name]
@@ -105,6 +154,38 @@ export default async function proxy(request, response) {
     response.status(status).json({
       error: status === 413 ? 'Request body is too large.' : 'Backend API is unavailable.',
     })
+  }
+}
+
+export default async function handler(request, response) {
+  const requestUrl = new URL(request.url || '/', 'https://kunci.invalid')
+  const upstreamPath = resolveUpstreamPath(requestUrl)
+  if (!upstreamPath) {
+    response.status(404).end()
+    return
+  }
+
+  if (process.env.BACKEND_URL?.trim()) {
+    await forwardToExternalBackend(request, response, upstreamPath)
+    return
+  }
+
+  try {
+    const app = await getExpressApp()
+    request.url = upstreamPath
+    await new Promise((resolve) => {
+      response.once('finish', resolve)
+      response.once('close', resolve)
+      app(request, response)
+    })
+  } catch (error) {
+    console.error('[vercel-api] backend initialization failed', {
+      method: request.method,
+      errorName: typeof error?.name === 'string' ? error.name : 'UnknownError',
+    })
+    if (!response.headersSent) {
+      response.status(500).json({ error: 'Backend API initialization failed.' })
+    }
   }
 }
 

@@ -27,9 +27,11 @@ export function createApp({
   }))
   app.use(express.json({ limit: '16kb' }))
 
-  app.get('/health', (_request, response) => {
+  const healthHandler = (_request, response) => {
     response.json({ status: 'ok', paymentMode: 'sandbox' })
-  })
+  }
+  app.get('/health', healthHandler)
+  app.get('/api/health', healthHandler)
   app.get('/api/catalog', async (_request, response) => {
     response.json(await store.getCatalog({ includeInactive: false }))
   })

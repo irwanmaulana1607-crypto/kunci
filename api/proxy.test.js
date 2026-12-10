@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
+import http from 'node:http'
 import { test } from 'node:test'
-import proxy from './proxy.js'
+import proxy, { resolveUpstreamPath } from './proxy.js'
+import { createApp } from '../server/app.js'
+import { createDatabase, createKunciStore } from '../server/services/sqliteStore.js'
 
 function responseMock() {
   return {
@@ -109,4 +112,39 @@ test('same-origin API proxy reconstructs rewritten multi-segment paths and strip
     if (previousNodeEnv === undefined) delete process.env.NODE_ENV
     else process.env.NODE_ENV = previousNodeEnv
   }
+})
+
+test('Express app serves /api/health and rewritten /api/admin/auth/session directly', async (t) => {
+  const db = createDatabase()
+  const store = createKunciStore(db)
+  t.after(() => store.close())
+  const app = createApp({
+    snap: {},
+    clientKey: 'SB-Mid-client-test',
+    serverKey: 'SB-Mid-server-test',
+    frontendUrl: 'https://kunci-blue.vercel.app',
+    store,
+    isProduction: false,
+  })
+  const server = http.createServer((req, res) => {
+    const rewritten = resolveUpstreamPath(new URL(req.url || '/', 'https://kunci.invalid'))
+    if (!rewritten) {
+      res.statusCode = 404
+      res.end()
+      return
+    }
+    req.url = rewritten
+    app(req, res)
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const { port } = server.address()
+
+  const healthRes = await fetch(`http://127.0.0.1:${port}/api/proxy?__proxyPath=health`)
+  assert.equal(healthRes.status, 200)
+  assert.deepEqual(await healthRes.json(), { status: 'ok', paymentMode: 'sandbox' })
+
+  const sessionRes = await fetch(`http://127.0.0.1:${port}/api/proxy?__proxyPath=admin/auth/session`)
+  assert.equal(sessionRes.status, 401)
+  assert.equal((await sessionRes.json()).code, 'AUTH_REQUIRED')
 })

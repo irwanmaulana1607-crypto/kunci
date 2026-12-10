@@ -5,7 +5,8 @@
   "installCommand": "npm ci",
   "functions": {
     "api/proxy.js": {
-      "maxDuration": 60
+      "maxDuration": 60,
+      "excludeFiles": "{public,server/data}/**"
     }
   },
   "rewrites": [
