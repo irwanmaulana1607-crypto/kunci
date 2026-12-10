@@ -323,7 +323,11 @@ function Footer() {
     <footer className="bg-kunci-ink px-5 py-10 text-sm text-kunci-cream/60 md:px-10">
       <div className="mx-auto flex max-w-[1400px] flex-col justify-between gap-3 md:flex-row">
         <span className="font-display text-lg font-extrabold text-kunci-cream">KUNCI<span className="text-kunci-orange">.</span> <span className="text-sm font-normal text-kunci-cream/60">Pedasan Kunchung</span></span>
-        <span>© {new Date().getFullYear()} KUNCI. Semua hak dilindungi.</span>
+        <div className="flex flex-wrap items-center gap-4">
+          <a href="/mitra/login" className="hover:text-kunci-orange">Login Mitra</a>
+          <a href="/admin/login" className="hover:text-kunci-orange">Portal Admin</a>
+          <span>© {new Date().getFullYear()} KUNCI. Semua hak dilindungi.</span>
+        </div>
       </div>
     </footer>
   )

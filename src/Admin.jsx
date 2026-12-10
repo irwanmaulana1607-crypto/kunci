@@ -28,15 +28,20 @@ const ROLE_LABELS = {
   ADMIN: 'Admin',
   INVENTORY_STAFF: 'Staf Inventaris',
   ORDER_STAFF: 'Staf Pesanan',
+  PARTNER: 'Mitra',
 }
 
 function permissionsFor(role) {
   return {
-    productsRead: true,
+    isPartner: role === 'PARTNER',
+    productsRead: role !== 'PARTNER',
+    partnerCatalogRead: role === 'PARTNER',
     productsWrite: role === 'SUPER_ADMIN' || role === 'ADMIN',
     inventoryRead: ['SUPER_ADMIN', 'ADMIN', 'INVENTORY_STAFF'].includes(role),
     inventoryWrite: ['SUPER_ADMIN', 'ADMIN', 'INVENTORY_STAFF'].includes(role),
     ordersRead: ['SUPER_ADMIN', 'ADMIN', 'ORDER_STAFF'].includes(role),
+    partnerOrdersRead: role === 'PARTNER',
+    partnerOrdersWrite: role === 'PARTNER',
     reportsRead: role === 'SUPER_ADMIN' || role === 'ADMIN',
     staffManage: role === 'SUPER_ADMIN',
     auditRead: role === 'SUPER_ADMIN' || role === 'ADMIN',
@@ -173,19 +178,19 @@ function VariantCard({ product, variant, onMovement, onUpdate, canManageInventor
   )
 }
 
-function PartnerOrderForm({ products, partners, onCreate, onClose, onManagePartners }) {
+function PartnerOrderForm({ products, partners, partnerSelf = null, onCreate, onClose, onManagePartners }) {
   const variants = products.flatMap((product) => product.variants
     .filter((variant) => product.active && variant.active && variant.stock > 0)
     .map((variant) => ({ ...variant, productName: product.name })))
   const activePartners = partners.filter((partner) => partner.status === 'ACTIVE')
-  const [partnerId, setPartnerId] = useState(activePartners[0]?.id || '')
+  const [partnerId, setPartnerId] = useState(partnerSelf?.id || activePartners[0]?.id || '')
   const [email, setEmail] = useState('')
   const [notes, setNotes] = useState('')
   const [paymentStatus, setPaymentStatus] = useState('unpaid')
   const [items, setItems] = useState([{ variantId: variants[0]?.variantId || '', quantity: 1 }])
   const [busy, setBusy] = useState(false)
   const [formError, setFormError] = useState('')
-  const selectedPartner = activePartners.find((partner) => partner.id === partnerId)
+  const selectedPartner = partnerSelf || activePartners.find((partner) => partner.id === partnerId)
   const estimate = useMemo(() => items.reduce((total, item) => {
     const variant = variants.find((entry) => entry.variantId === item.variantId)
     return total + (variant?.unitPrice || 0) * item.quantity
@@ -197,7 +202,7 @@ function PartnerOrderForm({ products, partners, onCreate, onClose, onManagePartn
     setBusy(true)
     setFormError('')
     try {
-      await onCreate({ partnerId, email, notes, paymentStatus, items })
+      await onCreate(partnerSelf ? { email, notes, items } : { partnerId, email, notes, paymentStatus, items })
     } catch (error) {
       setFormError(error.message)
       setBusy(false)
@@ -208,24 +213,34 @@ function PartnerOrderForm({ products, partners, onCreate, onClose, onManagePartn
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-kunci-ink/70 p-0 sm:items-center sm:p-5" onMouseDown={(event) => event.target === event.currentTarget && !busy && onClose()}>
       <form onSubmit={submit} className="max-h-[94svh] w-full max-w-2xl space-y-4 overflow-y-auto rounded-t-3xl bg-kunci-cream p-6 sm:rounded-3xl sm:p-8">
         <div className="flex items-start justify-between gap-4">
-          <div><p className="text-xs font-bold uppercase tracking-[.2em] text-kunci-red">Pesanan masuk</p><h2 className="mt-2 font-display text-2xl font-bold">Buat pesanan mitra</h2></div>
+          <div><p className="text-xs font-bold uppercase tracking-[.2em] text-kunci-red">{partnerSelf ? 'Portal mitra' : 'Pesanan masuk'}</p><h2 className="mt-2 font-display text-2xl font-bold">{partnerSelf ? 'Buat pesanan baru' : 'Buat pesanan mitra'}</h2></div>
           <button type="button" onClick={onClose} disabled={busy} className="rounded-full border px-4 py-2 text-sm font-bold">Tutup</button>
         </div>
-        <label className="block text-sm font-bold">Mitra terdaftar
-          <select required value={partnerId} onChange={(event) => setPartnerId(event.target.value)} className="mt-1 w-full rounded-lg border bg-white px-3 py-2 font-normal" disabled={activePartners.length === 0}>
-            <option value="">Pilih mitra aktif</option>
-            {activePartners.map((partner) => <option key={partner.id} value={partner.id}>{partner.partnerCode} · {partner.partnerName}</option>)}
-          </select>
-        </label>
-        <p className="-mt-2 text-xs text-kunci-ink/60">Tanggal pesanan dicatat otomatis saat disimpan.</p>
-        {selectedPartner && <p className="rounded-lg bg-kunci-orange/15 p-3 text-sm text-kunci-ink/75">
-          {selectedPartner.contactPerson && <span>Kontak: {selectedPartner.contactPerson} · </span>}
-          {selectedPartner.phone || 'Tidak ada nomor telepon'}
-        </p>}
-        {!activePartners.length && <div className="rounded-xl border border-dashed border-kunci-ink/25 p-4 text-sm">
-          <p>Belum ada mitra aktif untuk dipilih.</p>
-          <button type="button" onClick={onManagePartners} className="mt-2 font-bold text-kunci-red">Buka Direktori Mitra</button>
-        </div>}
+        {partnerSelf ? (
+          <div className="rounded-xl bg-white p-3.5 text-sm">
+            <p className="text-xs font-bold uppercase tracking-wider text-kunci-ink/55">Mitra pemesan</p>
+            <p className="mt-1 font-bold">{partnerSelf.partnerCode} · {partnerSelf.partnerName}</p>
+            <p className="mt-1 text-xs text-kunci-ink/60">Tanggal pesanan dicatat otomatis saat disimpan.</p>
+          </div>
+        ) : (
+          <>
+            <label className="block text-sm font-bold">Mitra terdaftar
+              <select required value={partnerId} onChange={(event) => setPartnerId(event.target.value)} className="mt-1 w-full rounded-lg border bg-white px-3 py-2 font-normal" disabled={activePartners.length === 0}>
+                <option value="">Pilih mitra aktif</option>
+                {activePartners.map((partner) => <option key={partner.id} value={partner.id}>{partner.partnerCode} · {partner.partnerName}</option>)}
+              </select>
+            </label>
+            <p className="-mt-2 text-xs text-kunci-ink/60">Tanggal pesanan dicatat otomatis saat disimpan.</p>
+            {selectedPartner && <p className="rounded-lg bg-kunci-orange/15 p-3 text-sm text-kunci-ink/75">
+              {selectedPartner.contactPerson && <span>Kontak: {selectedPartner.contactPerson} · </span>}
+              {selectedPartner.phone || 'Tidak ada nomor telepon'}
+            </p>}
+            {!activePartners.length && <div className="rounded-xl border border-dashed border-kunci-ink/25 p-4 text-sm">
+              <p>Belum ada mitra aktif untuk dipilih.</p>
+              <button type="button" onClick={onManagePartners} className="mt-2 font-bold text-kunci-red">Buka Direktori Mitra</button>
+            </div>}
+          </>
+        )}
         <label className="block text-sm font-bold">Email pesanan (opsional)
           <input type="email" maxLength="254" value={email} onChange={(event) => setEmail(event.target.value)} className="mt-1 w-full rounded-lg border px-3 py-2 font-normal" />
         </label>
@@ -252,12 +267,14 @@ function PartnerOrderForm({ products, partners, onCreate, onClose, onManagePartn
           })}
           <button type="button" onClick={() => setItems((current) => [...current, { variantId: variants[0]?.variantId || '', quantity: 1 }])} className="rounded-full border px-4 py-2 text-sm font-bold">+ Tambah item</button>
         </div>
-        <label className="block text-sm font-bold">Status pembayaran
-          <select value={paymentStatus} onChange={(event) => setPaymentStatus(event.target.value)} className="mt-1 w-full rounded-lg border bg-white px-3 py-2 font-normal">
-            <option value="unpaid">Belum dibayar (piutang)</option>
-            <option value="paid">Sudah lunas (masuk ke laporan penjualan)</option>
-          </select>
-        </label>
+        {!partnerSelf && (
+          <label className="block text-sm font-bold">Status pembayaran
+            <select value={paymentStatus} onChange={(event) => setPaymentStatus(event.target.value)} className="mt-1 w-full rounded-lg border bg-white px-3 py-2 font-normal">
+              <option value="unpaid">Belum dibayar (piutang)</option>
+              <option value="paid">Sudah lunas (masuk ke laporan penjualan)</option>
+            </select>
+          </label>
+        )}
         <label className="block text-sm font-bold">Catatan
           <textarea maxLength="500" rows="2" value={notes} onChange={(event) => setNotes(event.target.value)} className="mt-1 w-full rounded-lg border px-3 py-2 font-normal" />
         </label>
@@ -383,7 +400,7 @@ function PartnerManagement({ partners, onCreate, onUpdate }) {
   )
 }
 
-function OrderDetails({ order, onUpdateStatus, onMarkPartnerPaid, onSyncOnlinePayment }) {
+function OrderDetails({ order, readOnly = false, onUpdateStatus, onMarkPartnerPaid, onSyncOnlinePayment }) {
   if (!order) return <div className="rounded-2xl border border-dashed border-kunci-ink/25 p-8 text-sm text-kunci-ink/60">Pilih pesanan untuk melihat rinciannya.</div>
   const customerName = order.customer.name || [order.customer.firstName, order.customer.lastName].filter(Boolean).join(' ')
   const nextStatuses = NEXT_STATUSES[order.fulfillmentStatus] || []
@@ -430,49 +447,53 @@ function OrderDetails({ order, onUpdateStatus, onMarkPartnerPaid, onSyncOnlinePa
           )}
         </section>
       )}
-      <div className="mt-4">
-        <p className="text-xs font-bold uppercase tracking-[.2em] text-kunci-ink/55">Pembayaran</p>
-        <div className="mt-2 flex flex-wrap gap-2">
-          {order.source === 'partner' && order.paymentStatus !== 'paid' && order.fulfillmentStatus !== 'Dibatalkan' && (
-            <button
-              type="button"
-              onClick={() => {
-                if (window.confirm(`Tandai pesanan mitra ${order.orderId} sebagai lunas? Total pesanan akan masuk ke laporan penjualan.`)) {
-                  void onMarkPartnerPaid(order.orderId)
-                }
-              }}
-              className="rounded-full bg-emerald-700 px-4 py-2 text-xs font-bold text-white"
-            >
-              Tandai lunas
-            </button>
-          )}
-          {order.source === 'online' && order.paymentStatus !== 'paid' && order.paymentStatus !== 'creation_failed' && (
-            <button
-              type="button"
-              onClick={() => void onSyncOnlinePayment(order.orderId)}
-              className="rounded-full border border-kunci-ink/25 px-3 py-2 text-xs font-bold"
-            >
-              Periksa status Midtrans
-            </button>
-          )}
-          {order.paymentStatus === 'paid' && (
-            <p className="text-xs font-semibold text-emerald-800">Pembayaran lunas dan sudah dihitung di laporan penjualan.</p>
-          )}
-        </div>
-      </div>
-      <div className="mt-4">
-        <p className="text-xs font-bold uppercase tracking-wider text-kunci-ink/55">Ubah status pesanan</p>
-        <div className="mt-2 flex flex-wrap gap-2">
-          {nextStatuses.map((status) => <button key={status} type="button" onClick={() => {
-            const message = status === 'Dibatalkan'
-              ? 'Batalkan pesanan ini? Stok yang dipesan akan dikembalikan.'
-              : `Perbarui status pesanan menjadi ${status}?`
-            if (window.confirm(message)) void onUpdateStatus(order.orderId, status)
-          }} className="rounded-full border border-kunci-ink/25 px-3 py-2 text-xs font-bold">{status}</button>)}
-          {nextStatuses.length === 0 && <p className="text-sm text-kunci-ink/60">Tidak ada perubahan status berikutnya.</p>}
-        </div>
-        {order.fulfillmentStatus === 'Dibatalkan' && <p className="mt-3 text-xs text-kunci-ink/60">Stok dilepas satu kali. Status pembayaran tidak berubah dan refund tidak dilakukan otomatis.</p>}
-      </div>
+      {!readOnly && (
+        <>
+          <div className="mt-4">
+            <p className="text-xs font-bold uppercase tracking-[.2em] text-kunci-ink/55">Pembayaran</p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {order.source === 'partner' && order.paymentStatus !== 'paid' && order.fulfillmentStatus !== 'Dibatalkan' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (window.confirm(`Tandai pesanan mitra ${order.orderId} sebagai lunas? Total pesanan akan masuk ke laporan penjualan.`)) {
+                      void onMarkPartnerPaid(order.orderId)
+                    }
+                  }}
+                  className="rounded-full bg-emerald-700 px-4 py-2 text-xs font-bold text-white"
+                >
+                  Tandai lunas
+                </button>
+              )}
+              {order.source === 'online' && order.paymentStatus !== 'paid' && order.paymentStatus !== 'creation_failed' && (
+                <button
+                  type="button"
+                  onClick={() => void onSyncOnlinePayment(order.orderId)}
+                  className="rounded-full border border-kunci-ink/25 px-3 py-2 text-xs font-bold"
+                >
+                  Periksa status Midtrans
+                </button>
+              )}
+              {order.paymentStatus === 'paid' && (
+                <p className="text-xs font-semibold text-emerald-800">Pembayaran lunas dan sudah dihitung di laporan penjualan.</p>
+              )}
+            </div>
+          </div>
+          <div className="mt-4">
+            <p className="text-xs font-bold uppercase tracking-wider text-kunci-ink/55">Ubah status pesanan</p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {nextStatuses.map((status) => <button key={status} type="button" onClick={() => {
+                const message = status === 'Dibatalkan'
+                  ? 'Batalkan pesanan ini? Stok yang dipesan akan dikembalikan.'
+                  : `Perbarui status pesanan menjadi ${status}?`
+                if (window.confirm(message)) void onUpdateStatus(order.orderId, status)
+              }} className="rounded-full border border-kunci-ink/25 px-3 py-2 text-xs font-bold">{status}</button>)}
+              {nextStatuses.length === 0 && <p className="text-sm text-kunci-ink/60">Tidak ada perubahan status berikutnya.</p>}
+            </div>
+            {order.fulfillmentStatus === 'Dibatalkan' && <p className="mt-3 text-xs text-kunci-ink/60">Stok dilepas satu kali. Status pembayaran tidak berubah dan refund tidak dilakukan otomatis.</p>}
+          </div>
+        </>
+      )}
       {order.statusHistory?.length > 0 && (
         <div className="mt-5 border-t border-kunci-ink/10 pt-4">
           <h3 className="text-sm font-bold">Riwayat status</h3>
@@ -499,6 +520,7 @@ export default function Admin({ user, onLogout }) {
   const [summary, setSummary] = useState(null)
   const [products, setProducts] = useState([])
   const [partners, setPartners] = useState([])
+  const [partnerProfile, setPartnerProfile] = useState(null)
   const [orders, setOrders] = useState([])
   const [movements, setMovements] = useState([])
   const [salesReport, setSalesReport] = useState(null)
@@ -549,11 +571,16 @@ export default function Admin({ user, onLogout }) {
     try {
       const movementQuery = new URLSearchParams({ limit: '100' })
       if (movementVariantId) movementQuery.set('variantId', movementVariantId)
-      const [nextSummary, nextProducts, nextPartners, nextOrders, nextMovements, nextSales, nextStaff, nextSettings] = await Promise.all([
+      const [nextSummary, nextProducts, nextPartners, nextPartnerProfile, nextOrders, nextMovements, nextSales, nextStaff, nextSettings] = await Promise.all([
         api('/api/admin/summary'),
-        permissions.productsRead ? api('/api/admin/catalog') : Promise.resolve([]),
-        permissions.ordersRead ? api('/api/admin/partners') : Promise.resolve([]),
-        permissions.ordersRead ? api('/api/admin/orders') : Promise.resolve([]),
+        api('/api/admin/catalog'),
+        permissions.ordersRead || permissions.staffManage ? api('/api/admin/partners') : Promise.resolve([]),
+        permissions.partnerOrdersRead ? api('/api/admin/partner/profile') : Promise.resolve(null),
+        permissions.ordersRead
+          ? api('/api/admin/orders')
+          : permissions.partnerOrdersRead
+            ? api('/api/admin/partner/orders')
+            : Promise.resolve([]),
         permissions.inventoryRead ? api(`/api/admin/movements?${movementQuery}`) : Promise.resolve([]),
         permissions.reportsRead ? api('/api/admin/sales') : Promise.resolve(null),
         permissions.staffManage ? api('/api/admin/staff') : Promise.resolve([]),
@@ -562,6 +589,7 @@ export default function Admin({ user, onLogout }) {
       setSummary(nextSummary)
       setProducts(nextProducts)
       setPartners(nextPartners)
+      setPartnerProfile(nextPartnerProfile)
       setOrders(nextOrders)
       setMovements(nextMovements)
       setSalesReport(nextSales)
@@ -591,7 +619,8 @@ export default function Admin({ user, onLogout }) {
     for (const [key, value] of Object.entries(nextFilters)) {
       if (value) params.set(key, value)
     }
-    const result = await api(`/api/admin/orders?${params}`)
+    const base = permissions.partnerOrdersRead ? '/api/admin/partner/orders' : '/api/admin/orders'
+    const result = await api(`${base}?${params}`)
     setOrders(result)
   }
 
@@ -706,13 +735,14 @@ export default function Admin({ user, onLogout }) {
   }
 
   const createPartnerOrder = async (data) => {
+    const endpoint = permissions.partnerOrdersWrite ? '/api/admin/partner/orders' : '/api/admin/orders'
     const order = await runAction(
-      () => api('/api/admin/orders', {
+      () => api(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
       }),
-      'Pesanan mitra berhasil dibuat.',
+      permissions.partnerOrdersWrite ? 'Pesanan baru berhasil dikirim.' : 'Pesanan mitra berhasil dibuat.',
     )
     setCreateOrderOpen(false)
     setSelectedOrder(order)
@@ -722,7 +752,8 @@ export default function Admin({ user, onLogout }) {
   const openOrder = async (orderId) => {
     setError('')
     try {
-      setSelectedOrder(await api(`/api/admin/orders/${encodeURIComponent(orderId)}`))
+      const base = permissions.partnerOrdersRead ? '/api/admin/partner/orders' : '/api/admin/orders'
+      setSelectedOrder(await api(`${base}/${encodeURIComponent(orderId)}`))
     } catch (requestError) {
       setError(requestError.message)
     }
@@ -809,10 +840,11 @@ export default function Admin({ user, onLogout }) {
 
   const tabs = [
     ['dashboard', 'Dashboard', true],
+    ['partner-catalog', 'Katalog & Stok', permissions.partnerCatalogRead],
     ['products', 'Produk', permissions.productsRead],
     ['inventory', 'Inventory', permissions.inventoryRead],
     ['partners', 'Mitra', permissions.ordersRead],
-    ['orders', 'Orders', permissions.ordersRead],
+    ['orders', permissions.partnerOrdersRead ? 'Pesanan Saya' : 'Orders', permissions.ordersRead || permissions.partnerOrdersRead],
     ['reports', 'Sales Reports', permissions.reportsRead],
     ['staff', 'Staff Management', permissions.staffManage],
     ['audit', 'Audit Logs', permissions.auditRead],
@@ -823,6 +855,13 @@ export default function Admin({ user, onLogout }) {
     dashboardMetrics.push(
       ['Produk', summary?.productCount ?? 0],
       ['Varian tersedia', products.flatMap((product) => product.variants).filter((variant) => variant.available).length],
+    )
+  }
+  if (permissions.isPartner) {
+    dashboardMetrics.push(
+      ['Produk aktif', summary?.productCount ?? 0],
+      ['Varian siap pesan', summary?.variantCount ?? 0],
+      ['Pesanan saya', summary?.partnerOrderCount ?? orders.length],
     )
   }
   if (permissions.inventoryRead) {
@@ -838,7 +877,7 @@ export default function Admin({ user, onLogout }) {
     <div className="min-h-screen bg-kunci-cream text-kunci-ink md:flex">
       <aside className="bg-kunci-ink text-kunci-cream md:min-h-screen md:w-64 md:flex-shrink-0">
         <div className="flex items-center justify-between px-5 py-5 md:block md:px-6">
-          <div><a href="/" className="font-display text-2xl font-extrabold">KUNCI<span className="text-kunci-orange">.</span></a><p className="mt-1 text-xs text-kunci-cream/55">Admin Portal</p></div>
+          <div><a href="/" className="font-display text-2xl font-extrabold">KUNCI<span className="text-kunci-orange">.</span></a><p className="mt-1 text-xs text-kunci-cream/55">{permissions.isPartner ? 'Portal Mitra' : 'Admin Portal'}</p></div>
           <span className="text-xs font-semibold text-kunci-cream/75 md:hidden">{ROLE_LABELS[user.role]}</span>
         </div>
         <nav className="flex gap-1 overflow-x-auto px-3 pb-3 md:block md:px-3 md:pb-6" aria-label="Navigasi administrasi">
@@ -849,7 +888,10 @@ export default function Admin({ user, onLogout }) {
       </aside>
       <div className="min-w-0 flex-1">
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-kunci-ink/10 bg-white px-5 py-4 sm:px-8">
-          <div><p className="text-sm font-bold">{user.email}</p><p className="text-xs text-kunci-ink/55">{ROLE_LABELS[user.role]}</p></div>
+          <div>
+            <p className="text-sm font-bold">{partnerProfile ? `${partnerProfile.partnerName} (${partnerProfile.partnerCode})` : user.email}</p>
+            <p className="text-xs text-kunci-ink/55">{partnerProfile ? `${user.email} · ${ROLE_LABELS[user.role]}` : ROLE_LABELS[user.role]}</p>
+          </div>
           <button type="button" onClick={onLogout} className="rounded-full border border-kunci-ink/20 px-4 py-2 text-sm font-bold md:hidden">Keluar</button>
         </header>
         <main className="mx-auto max-w-[1500px] px-4 py-6 sm:px-8 sm:py-10">
@@ -889,13 +931,18 @@ export default function Admin({ user, onLogout }) {
                       {!lowStockAlerts.length && <li className="text-sm text-kunci-ink/60">Semua varian berada di atas batas minimum.</li>}
                     </ul>
                   </section>}
-                  {permissions.ordersRead && <section className="rounded-2xl bg-white p-5 shadow-sm">
-                    <div className="flex items-center justify-between gap-3"><h2 className="font-display text-xl font-bold">Pesanan terbaru</h2><button type="button" onClick={() => setTab('orders')} className="text-sm font-bold text-kunci-red">Lihat semua</button></div>
-                    <p className="mt-2 text-sm text-kunci-ink/60">{summary.orderCount} pesanan tercatat</p>
+                  {(permissions.ordersRead || permissions.partnerOrdersRead) && <section className="rounded-2xl bg-white p-5 shadow-sm">
+                    <div className="flex items-center justify-between gap-3"><h2 className="font-display text-xl font-bold">{permissions.isPartner ? 'Pesanan terbaru saya' : 'Pesanan terbaru'}</h2><button type="button" onClick={() => setTab('orders')} className="text-sm font-bold text-kunci-red">Lihat semua</button></div>
+                    <p className="mt-2 text-sm text-kunci-ink/60">{permissions.isPartner ? (summary.partnerOrderCount ?? orders.length) : summary.orderCount} pesanan tercatat</p>
                     <ul className="mt-4 space-y-3">
                       {summary.recentOrders?.map((order) => <li key={order.orderId} className="flex items-center justify-between gap-3 border-b border-kunci-ink/10 pb-3 text-sm"><span className="min-w-0"><strong className="block truncate">{order.customerName || order.orderId}</strong><span className="text-xs text-kunci-ink/55">{dateTime(order.createdAt)}</span></span><StatusPill>{order.fulfillmentStatus}</StatusPill></li>)}
                       {!summary.recentOrders?.length && <li className="text-sm text-kunci-ink/60">Belum ada pesanan.</li>}
                     </ul>
+                  </section>}
+                  {permissions.isPartner && <section className="rounded-2xl bg-white p-5 shadow-sm">
+                    <div className="flex items-center justify-between gap-3"><h2 className="font-display text-xl font-bold">Pesan produk</h2><button type="button" onClick={() => setTab('partner-catalog')} className="text-sm font-bold text-kunci-red">Lihat stok</button></div>
+                    <p className="mt-2 text-sm text-kunci-ink/60">Cek ketersediaan varian aktif Pedasan Kunchung dan buat pesanan baru untuk mitra Anda.</p>
+                    <button type="button" onClick={() => setCreateOrderOpen(true)} className="mt-4 rounded-full bg-kunci-red px-5 py-2.5 text-sm font-bold text-kunci-cream">+ Buat pesanan baru</button>
                   </section>}
                   {permissions.reportsRead && <section className="rounded-2xl bg-white p-5 shadow-sm">
                     <h2 className="font-display text-xl font-bold">Penjualan terkonfirmasi</h2>
@@ -903,6 +950,37 @@ export default function Admin({ user, onLogout }) {
                     <p className="mt-1 text-sm text-kunci-ink/60">{summary.paidOrderCount} pesanan dengan pembayaran lunas.</p>
                     <button type="button" onClick={() => setTab('reports')} className="mt-4 rounded-full bg-kunci-ink px-4 py-2 text-sm font-bold text-kunci-cream">Buka laporan</button>
                   </section>}
+                </div>
+              </section>
+            )}
+
+            {tab === 'partner-catalog' && (
+              <section>
+                <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+                  <div><p className="text-xs font-bold uppercase tracking-[.2em] text-kunci-red">Portal mitra</p><h1 className="mt-2 font-display text-3xl font-extrabold sm:text-4xl">Katalog &amp; Ketersediaan Stok</h1><p className="mt-2 text-sm text-kunci-ink/60">Lihat daftar produk aktif dan jumlah stok yang tersedia untuk dipesan.</p></div>
+                  <button type="button" onClick={() => setCreateOrderOpen(true)} className="rounded-full bg-kunci-red px-5 py-3 text-sm font-bold text-kunci-cream">+ Buat pesanan</button>
+                </div>
+                <div className="grid gap-5 lg:grid-cols-2">
+                  {products.map((product) => (
+                    <article key={product.id} className="rounded-2xl bg-white p-5 shadow-sm">
+                      <h2 className="font-display text-xl font-bold">{product.name}</h2>
+                      <p className="mt-1 text-sm text-kunci-ink/60">{product.text}</p>
+                      <ul className="mt-4 divide-y divide-kunci-ink/10">
+                        {product.variants.map((variant) => (
+                          <li key={variant.variantId} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
+                            <div>
+                              <p className="font-bold">{variant.label}</p>
+                              <p className="text-xs text-kunci-ink/60">{money(variant.unitPrice)} · stok tersedia {variant.stock}</p>
+                            </div>
+                            <StatusPill color={variant.stockStatus === 'Aman' ? 'bg-green-100 text-green-800' : variant.stockStatus === 'Menipis' ? 'bg-amber-100 text-amber-900' : 'bg-red-100 text-red-800'}>
+                              {variant.available ? variant.stockStatus : 'Habis'}
+                            </StatusPill>
+                          </li>
+                        ))}
+                      </ul>
+                    </article>
+                  ))}
+                  {products.length === 0 && <p className="rounded-2xl border border-dashed p-8 text-center text-sm text-kunci-ink/60 lg:col-span-2">Belum ada produk aktif tersedia.</p>}
                 </div>
               </section>
             )}
@@ -1035,6 +1113,7 @@ export default function Admin({ user, onLogout }) {
             {tab === 'staff' && (
               <StaffManagement
                 users={staffUsers}
+                partners={partners}
                 actorId={user.id}
                 temporaryPassword={temporaryPassword}
                 onDismissPassword={() => setTemporaryPassword('')}
@@ -1095,12 +1174,12 @@ export default function Admin({ user, onLogout }) {
             {tab === 'orders' && (
               <section>
                 <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-                  <div><p className="text-xs font-bold uppercase tracking-[.2em] text-kunci-red">Pengelolaan pesanan</p><h1 className="mt-2 font-display text-3xl font-extrabold sm:text-4xl">Daftar pesanan</h1></div>
-                  <button type="button" onClick={() => setCreateOrderOpen(true)} className="rounded-full bg-kunci-red px-5 py-3 text-sm font-bold text-kunci-cream">+ Pesanan mitra</button>
+                  <div><p className="text-xs font-bold uppercase tracking-[.2em] text-kunci-red">{permissions.isPartner ? 'Portal mitra' : 'Pengelolaan pesanan'}</p><h1 className="mt-2 font-display text-3xl font-extrabold sm:text-4xl">{permissions.isPartner ? 'Pesanan Saya' : 'Daftar pesanan'}</h1></div>
+                  <button type="button" onClick={() => setCreateOrderOpen(true)} className="rounded-full bg-kunci-red px-5 py-3 text-sm font-bold text-kunci-cream">{permissions.isPartner ? '+ Buat pesanan' : '+ Pesanan mitra'}</button>
                 </div>
                 <form onSubmit={applyFilters} className="mb-5 grid gap-3 rounded-2xl bg-white p-4 shadow-sm sm:grid-cols-2 lg:grid-cols-5">
-                  <label className="text-xs font-bold lg:col-span-2">Cari nomor pesanan / nama mitra
-                    <input value={filters.search} onChange={(event) => setFilters({ ...filters, search: event.target.value })} className="mt-1 w-full rounded-lg border px-3 py-2 text-sm font-normal" placeholder="Nomor pesanan atau nama mitra" />
+                  <label className="text-xs font-bold lg:col-span-2">{permissions.isPartner ? 'Cari nomor pesanan' : 'Cari nomor pesanan / nama mitra'}
+                    <input value={filters.search} onChange={(event) => setFilters({ ...filters, search: event.target.value })} className="mt-1 w-full rounded-lg border px-3 py-2 text-sm font-normal" placeholder={permissions.isPartner ? 'KUNCI-...' : 'Nomor pesanan atau nama mitra'} />
                   </label>
                   <label className="text-xs font-bold">Status
                     <select value={filters.status} onChange={(event) => setFilters({ ...filters, status: event.target.value })} className="mt-1 w-full rounded-lg border bg-white px-3 py-2 text-sm font-normal">
@@ -1125,7 +1204,13 @@ export default function Admin({ user, onLogout }) {
                     ))}
                     {orders.length === 0 && <div className="rounded-2xl border border-dashed border-kunci-ink/25 p-8 text-center text-sm text-kunci-ink/60">Tidak ada pesanan yang cocok dengan pencarian/filter.</div>}
                   </div>
-                  <OrderDetails order={selectedOrder} onUpdateStatus={updateOrderStatus} onMarkPartnerPaid={markPartnerOrderPaid} onSyncOnlinePayment={syncOnlinePayment} />
+                  <OrderDetails
+                    order={selectedOrder}
+                    readOnly={permissions.isPartner}
+                    onUpdateStatus={updateOrderStatus}
+                    onMarkPartnerPaid={markPartnerOrderPaid}
+                    onSyncOnlinePayment={syncOnlinePayment}
+                  />
                 </div>
               </section>
             )}
@@ -1135,6 +1220,7 @@ export default function Admin({ user, onLogout }) {
       {createOrderOpen && <PartnerOrderForm
         products={products}
         partners={partners}
+        partnerSelf={permissions.isPartner ? partnerProfile : null}
         onCreate={createPartnerOrder}
         onClose={() => setCreateOrderOpen(false)}
         onManagePartners={() => { setCreateOrderOpen(false); setTab('partners') }}
@@ -1296,11 +1382,13 @@ function AddVariantForm({ products, onCreate }) {
   )
 }
 
-function StaffManagement({ users, actorId, temporaryPassword, onDismissPassword, onCreate, onUpdate, onResetPassword }) {
+function StaffManagement({ users, partners = [], actorId, temporaryPassword, onDismissPassword, onCreate, onUpdate, onResetPassword }) {
   const [email, setEmail] = useState('')
   const [role, setRole] = useState('INVENTORY_STAFF')
+  const [partnerId, setPartnerId] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const activePartners = partners.filter((partner) => partner.status === 'ACTIVE')
 
   const run = async (action) => {
     setBusy(true)
@@ -1317,13 +1405,19 @@ function StaffManagement({ users, actorId, temporaryPassword, onDismissPassword,
   const submit = (event) => {
     event.preventDefault()
     void run(async () => {
-      await onCreate({ email, role })
+      await onCreate(role === 'PARTNER' ? { email, role, partnerId } : { email, role })
       setEmail('')
+      setPartnerId('')
     })
   }
 
   const changeRole = (user, nextRole) => {
-    if (nextRole === user.role || !window.confirm(`Ubah role ${user.email} menjadi ${ROLE_LABELS[nextRole]}? Sesi aktifnya akan dicabut.`)) return
+    if (nextRole === user.role) return
+    if (nextRole === 'PARTNER' && !user.partnerId) {
+      setError('Untuk membuat akun Mitra, buat akun baru dengan memilih role Mitra dan mitra terhubung.')
+      return
+    }
+    if (!window.confirm(`Ubah role ${user.email} menjadi ${ROLE_LABELS[nextRole]}? Sesi aktifnya akan dicabut.`)) return
     void run(() => onUpdate(user.id, { role: nextRole }))
   }
 
@@ -1347,7 +1441,7 @@ function StaffManagement({ users, actorId, temporaryPassword, onDismissPassword,
         <button type="button" onClick={onDismissPassword} className="mt-3 rounded-full border border-amber-900/20 px-4 py-2 text-xs font-bold">Saya sudah menyalin</button>
       </div>}
       <form onSubmit={submit} className="mb-6 grid gap-3 rounded-2xl bg-white p-5 shadow-sm sm:grid-cols-[1fr_1fr_auto]">
-        <label className="text-xs font-bold">Email staff
+        <label className="text-xs font-bold">Email akun
           <input required type="email" maxLength="254" value={email} onChange={(event) => setEmail(event.target.value)} className="mt-1 w-full rounded-lg border px-3 py-2 text-sm font-normal" />
         </label>
         <label className="text-xs font-bold">Role
@@ -1355,14 +1449,22 @@ function StaffManagement({ users, actorId, temporaryPassword, onDismissPassword,
             {Object.entries(ROLE_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </label>
-        <button disabled={busy} className="self-end rounded-full bg-kunci-ink px-5 py-2.5 text-sm font-bold text-kunci-cream disabled:opacity-50">{busy ? 'Menyimpan...' : 'Buat akun'}</button>
+        <button disabled={busy || (role === 'PARTNER' && !partnerId)} className="self-end rounded-full bg-kunci-ink px-5 py-2.5 text-sm font-bold text-kunci-cream disabled:opacity-50">{busy ? 'Menyimpan...' : 'Buat akun'}</button>
+        {role === 'PARTNER' && (
+          <label className="text-xs font-bold sm:col-span-3">Mitra terhubung (wajib untuk login Mitra)
+            <select required value={partnerId} onChange={(event) => setPartnerId(event.target.value)} className="mt-1 w-full rounded-lg border bg-white px-3 py-2 text-sm font-normal">
+              <option value="">Pilih mitra aktif dari Direktori Mitra</option>
+              {activePartners.map((partner) => <option key={partner.id} value={partner.id}>{partner.partnerCode} · {partner.partnerName}</option>)}
+            </select>
+          </label>
+        )}
       </form>
       {error && <p role="alert" className="mb-5 rounded-xl bg-kunci-red/10 p-4 text-sm font-bold text-kunci-red">{error}</p>}
       <div className="overflow-x-auto rounded-2xl bg-white p-5 shadow-sm">
         <table className="w-full min-w-[760px] text-left text-sm">
           <thead><tr className="border-b border-kunci-ink/10 text-xs uppercase text-kunci-ink/55"><th className="py-3">Akun</th><th>Role</th><th>Status</th><th>Login terakhir</th><th>Aksi</th></tr></thead>
           <tbody>{users.map((staff) => <tr key={staff.id} className="border-b border-kunci-ink/5">
-            <td className="py-3"><strong>{staff.email}</strong>{staff.id === actorId && <span className="ml-2 text-xs text-kunci-ink/50">(Anda)</span>}{staff.forcePasswordChange && <span className="mt-1 block text-xs text-amber-700">Menunggu ganti kata sandi</span>}</td>
+            <td className="py-3"><strong>{staff.email}</strong>{staff.id === actorId && <span className="ml-2 text-xs text-kunci-ink/50">(Anda)</span>}{staff.partnerName && <span className="mt-1 block text-xs text-kunci-ink/60">Mitra: {staff.partnerCode} · {staff.partnerName}</span>}{staff.forcePasswordChange && <span className="mt-1 block text-xs text-amber-700">Menunggu ganti kata sandi</span>}</td>
             <td><select value={staff.role} disabled={busy || staff.id === actorId} onChange={(event) => changeRole(staff, event.target.value)} className="rounded-lg border bg-white px-2 py-1 text-xs disabled:opacity-50">{Object.entries(ROLE_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></td>
             <td><button type="button" disabled={busy || staff.id === actorId} onClick={() => changeActive(staff)} className={`rounded-full px-3 py-1 text-xs font-bold disabled:opacity-50 ${staff.active ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>{staff.active ? 'Aktif' : 'Nonaktif'}</button></td>
             <td className="text-xs text-kunci-ink/60">{staff.lastLoginAt ? dateTime(staff.lastLoginAt) : 'Belum pernah'}</td>

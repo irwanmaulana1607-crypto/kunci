@@ -295,9 +295,24 @@ async function isSchemaAndSeedReady(pool) {
   const seedCheck = await pool.query(`
     SELECT
       EXISTS (SELECT 1 FROM products) AS has_products,
-      EXISTS (SELECT 1 FROM variants WHERE package_size = '') AS needs_backfill
+      EXISTS (SELECT 1 FROM variants WHERE package_size = '') AS needs_backfill,
+      EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'partner_id'
+      ) AS has_partner_col,
+      EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'public.users'::regclass
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) LIKE '%PARTNER%'
+      ) AS has_partner_role
   `)
-  return Boolean(seedCheck.rows[0]?.has_products && !seedCheck.rows[0]?.needs_backfill)
+  return Boolean(
+    seedCheck.rows[0]?.has_products
+    && !seedCheck.rows[0]?.needs_backfill
+    && seedCheck.rows[0]?.has_partner_col
+    && seedCheck.rows[0]?.has_partner_role,
+  )
 }
 
 export async function createPostgresStore(pool) {
@@ -306,6 +321,25 @@ export async function createPostgresStore(pool) {
     await transaction(pool, async (client) => {
       await client.query('SELECT pg_advisory_xact_lock($1)', [SCHEMA_INIT_LOCK_ID])
       await client.query(schema)
+      await client.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS partner_id TEXT REFERENCES partners(id) ON DELETE SET NULL')
+      await client.query('CREATE INDEX IF NOT EXISTS users_partner_id_idx ON users(partner_id)')
+      const roleConstraints = await client.query(`
+        SELECT conname, pg_get_constraintdef(oid) AS def
+        FROM pg_constraint
+        WHERE conrelid = 'public.users'::regclass AND contype = 'c'
+      `)
+      const hasPartnerRole = roleConstraints.rows.some((row) => row.def.includes('PARTNER'))
+      if (!hasPartnerRole) {
+        for (const row of roleConstraints.rows) {
+          if (row.def.includes('SUPER_ADMIN') && /^[a-z_][a-z0-9_]*$/i.test(row.conname)) {
+            await client.query(`ALTER TABLE users DROP CONSTRAINT IF EXISTS "${row.conname}"`)
+          }
+        }
+        await client.query(`
+          ALTER TABLE users ADD CONSTRAINT users_role_check
+          CHECK (role IN ('SUPER_ADMIN', 'ADMIN', 'INVENTORY_STAFF', 'ORDER_STAFF', 'PARTNER'))
+        `)
+      }
       const now = new Date().toISOString()
       for (const [index, product] of PRODUCTS.entries()) {
         await client.query(`
@@ -930,6 +964,7 @@ export async function createPostgresStore(pool) {
       id: row.id,
       email: row.email,
       role: row.role,
+      partnerId: row.partner_id || null,
       active: Boolean(row.active),
       forcePasswordChange: Boolean(row.force_password_change),
       createdAt: row.created_at,
@@ -948,13 +983,24 @@ export async function createPostgresStore(pool) {
     return rows[0] ? { ...adminUserFromRow(rows[0]), passwordHash: rows[0].password_hash } : undefined
   }
 
-  async function createAdminUser({ id, email, passwordHash, role, forcePasswordChange = false, createdBy = null }) {
+  async function resolveUserPartnerId(client, role, partnerId) {
+    if (role !== 'PARTNER') return null
+    if (typeof partnerId !== 'string' || !partnerId.trim()) {
+      throw storeError(400, 'Akun mitra wajib terhubung ke mitra aktif di direktori.', 'PARTNER_REQUIRED')
+    }
+    const { rows } = await client.query('SELECT id FROM partners WHERE id = $1', [partnerId.trim()])
+    if (!rows[0]) throw storeError(404, 'Mitra tidak ditemukan.', 'PARTNER_NOT_FOUND')
+    return rows[0].id
+  }
+
+  async function createAdminUser({ id, email, passwordHash, role, partnerId = null, forcePasswordChange = false, createdBy = null }) {
     const now = new Date().toISOString()
+    const resolvedPartnerId = await resolveUserPartnerId(pool, role, partnerId)
     try {
       await pool.query(`
-        INSERT INTO users (id, email, password_hash, role, force_password_change, created_by, created_at, updated_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
-      `, [id, email, passwordHash, role, forcePasswordChange ? 1 : 0, createdBy, now])
+        INSERT INTO users (id, email, password_hash, role, partner_id, force_password_change, created_by, created_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
+      `, [id, email, passwordHash, role, resolvedPartnerId, forcePasswordChange ? 1 : 0, createdBy, now])
     } catch (error) {
       if (error?.code === '23505') throw storeError(409, 'Akun dengan email tersebut sudah terdaftar.', 'ADMIN_EMAIL_EXISTS')
       throw error
@@ -970,6 +1016,8 @@ export async function createPostgresStore(pool) {
       if (!current) throw storeError(404, 'Akun admin tidak ditemukan.', 'ADMIN_NOT_FOUND')
       const role = changes.role ?? current.role
       const active = changes.active === undefined ? current.active : Number(changes.active)
+      const requestedPartnerId = changes.partnerId !== undefined ? changes.partnerId : current.partner_id
+      const partnerId = await resolveUserPartnerId(client, role, requestedPartnerId)
       if (current.active && current.role === 'SUPER_ADMIN' && (!active || role !== 'SUPER_ADMIN')) {
         const remaining = await client.query(`
           SELECT COUNT(*) AS count FROM users
@@ -979,10 +1027,12 @@ export async function createPostgresStore(pool) {
           throw storeError(409, 'Minimal harus ada satu SUPER_ADMIN aktif.', 'LAST_SUPER_ADMIN')
         }
       }
-      await client.query('UPDATE users SET role = $1, active = $2, updated_at = $3 WHERE id = $4', [
-        role, active, new Date().toISOString(), userId,
+      await client.query('UPDATE users SET role = $1, partner_id = $2, active = $3, updated_at = $4 WHERE id = $5', [
+        role, partnerId, active, new Date().toISOString(), userId,
       ])
-      if (!active || role !== current.role) await client.query('DELETE FROM sessions WHERE user_id = $1', [userId])
+      if (!active || role !== current.role || partnerId !== (current.partner_id || null)) {
+        await client.query('DELETE FROM sessions WHERE user_id = $1', [userId])
+      }
       const updated = await client.query('SELECT * FROM users WHERE id = $1', [userId])
       return adminUserFromRow(updated.rows[0])
     })
@@ -1017,9 +1067,13 @@ export async function createPostgresStore(pool) {
 
   async function listAdminUsers() {
     const { rows } = await pool.query(`
-      SELECT id, email, role, active, force_password_change AS "forcePasswordChange",
-        created_at AS "createdAt", updated_at AS "updatedAt", last_login_at AS "lastLoginAt"
-      FROM users ORDER BY created_at
+      SELECT u.id, u.email, u.role, u.partner_id AS "partnerId",
+        p.partner_code AS "partnerCode", p.partner_name AS "partnerName",
+        u.active, u.force_password_change AS "forcePasswordChange",
+        u.created_at AS "createdAt", u.updated_at AS "updatedAt", u.last_login_at AS "lastLoginAt"
+      FROM users u
+      LEFT JOIN partners p ON p.id = u.partner_id
+      ORDER BY u.created_at
     `)
     return rows.map((row) => ({ ...row, active: Boolean(row.active), forcePasswordChange: Boolean(row.forcePasswordChange) }))
   }
@@ -1035,7 +1089,7 @@ export async function createPostgresStore(pool) {
     const { rows } = await pool.query(`
       SELECT s.token_hash AS "tokenHash", s.user_id AS "userId", s.csrf_hash AS "csrfHash",
         s.created_at AS "createdAt", s.expires_at AS "expiresAt",
-        u.id, u.email, u.role, u.active, u.force_password_change AS "forcePasswordChange",
+        u.id, u.email, u.role, u.partner_id AS "partnerId", u.active, u.force_password_change AS "forcePasswordChange",
         u.password_hash AS "passwordHash", u.created_at AS "userCreatedAt",
         u.updated_at AS "userUpdatedAt", u.last_login_at AS "lastLoginAt"
       FROM sessions s LEFT JOIN users u ON u.id = s.user_id
@@ -1053,6 +1107,7 @@ export async function createPostgresStore(pool) {
         id: row.id,
         email: row.email,
         role: row.role,
+        partner_id: row.partnerId,
         active: row.active,
         force_password_change: row.forcePasswordChange,
         created_at: row.userCreatedAt,
@@ -1191,9 +1246,13 @@ export async function createPostgresStore(pool) {
     ))
   }
 
-  async function listOrders({ search = '', status = '', from = '', to = '' } = {}) {
+  async function listOrders({ search = '', status = '', from = '', to = '', partnerId = '' } = {}) {
     const clauses = ["payment_status != 'creation_failed'"]
     const values = []
+    if (partnerId) {
+      values.push(partnerId)
+      clauses.push(`partner_id = $${values.length}`)
+    }
     if (search) {
       const query = `%${search.toLocaleLowerCase('id-ID').replace(/[%_]/g, '')}%`
       values.push(query)

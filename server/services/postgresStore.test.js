@@ -55,7 +55,12 @@ test('PostgreSQL initializer skips DDL and seed writes when schema and products 
     async query(text) {
       statements.push(text)
       if (text.includes("to_regclass('public.products')")) return { rows: [{ has_schema: true }], rowCount: 1 }
-      if (text.includes('EXISTS (SELECT 1 FROM products)')) return { rows: [{ has_products: true, needs_backfill: false }], rowCount: 1 }
+      if (text.includes('EXISTS (SELECT 1 FROM products)')) {
+        return {
+          rows: [{ has_products: true, needs_backfill: false, has_partner_col: true, has_partner_role: true }],
+          rowCount: 1,
+        }
+      }
       throw new Error(`Unexpected write or DDL query: ${text}`)
     },
     async connect() {

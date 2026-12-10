@@ -344,3 +344,93 @@ test('allowedOrigins falls back to FRONTEND_URL without trailing slash when FRON
     else process.env.FRONTEND_URL = prevUrl
   }
 })
+
+test('PARTNER login accesses active catalog and own orders only, while admin routes stay forbidden', async (t) => {
+  const { baseUrl, store } = await startServer(t, 'SUPER_ADMIN')
+  const { client: root } = await loginClient(baseUrl, 'super_admin@example.test', TEST_PASSWORD)
+  store.adjustStock('keripik-kentang-250g', {
+    type: 'stock_in',
+    quantity: 10,
+    reason: 'Stok uji mitra',
+  })
+
+  const partnerA = await root.request('/partners', {
+    method: 'POST',
+    body: { partnerCode: 'MITRA-A', partnerName: 'Toko Mitra A' },
+  })
+  const partnerB = await root.request('/partners', {
+    method: 'POST',
+    body: { partnerCode: 'MITRA-B', partnerName: 'Toko Mitra B' },
+  })
+  assert.equal(partnerA.response.status, 201)
+  assert.equal(partnerB.response.status, 201)
+
+  const orderB = await root.request('/orders', {
+    method: 'POST',
+    body: { partnerId: partnerB.result.id, items: [{ variantId: 'keripik-kentang-250g', quantity: 1 }] },
+  })
+  assert.equal(orderB.response.status, 201)
+
+  const missingPartner = await root.request('/staff', {
+    method: 'POST',
+    body: { email: 'tanpa-mitra@example.test', role: 'PARTNER' },
+  })
+  assert.equal(missingPartner.response.status, 400)
+
+  const createdAccount = await root.request('/staff', {
+    method: 'POST',
+    body: { email: 'mitra-a@example.test', role: 'PARTNER', partnerId: partnerA.result.id },
+  })
+  assert.equal(createdAccount.response.status, 201)
+  assert.equal(createdAccount.result.user.role, 'PARTNER')
+  assert.equal(createdAccount.result.user.partnerId, partnerA.result.id)
+
+  const firstLogin = await loginClient(baseUrl, 'mitra-a@example.test', createdAccount.result.temporaryPassword)
+  assert.equal(firstLogin.response.status, 200)
+  assert.equal(firstLogin.result.user.forcePasswordChange, true)
+
+  const newPassword = 'Mitra-Password-Aman-2026!'
+  const changed = await firstLogin.client.request('/auth/password', {
+    method: 'POST',
+    body: { currentPassword: createdAccount.result.temporaryPassword, newPassword },
+  })
+  assert.equal(changed.response.status, 200)
+
+  const { client: mitra } = await loginClient(baseUrl, 'mitra-a@example.test', newPassword)
+  const summary = await mitra.request('/summary')
+  assert.equal(summary.response.status, 200)
+  assert.equal(summary.result.partnerProfile.id, partnerA.result.id)
+  assert.equal('paidSales' in summary.result, false)
+  assert.equal('orderCount' in summary.result, false)
+
+  const catalog = await mitra.request('/catalog')
+  assert.equal(catalog.response.status, 200)
+  assert.ok(catalog.result.length >= 1)
+
+  const createdOrder = await mitra.request('/partner/orders', {
+    method: 'POST',
+    body: { notes: 'Kirim sore', items: [{ variantId: 'keripik-kentang-250g', quantity: 2 }] },
+  })
+  assert.equal(createdOrder.response.status, 201)
+  assert.equal(createdOrder.result.partnerId, partnerA.result.id)
+  assert.equal(createdOrder.result.amount, 40000)
+
+  const myOrders = await mitra.request('/partner/orders')
+  assert.equal(myOrders.response.status, 200)
+  assert.equal(myOrders.result.length, 1)
+  assert.equal(myOrders.result[0].orderId, createdOrder.result.orderId)
+
+  const myDetail = await mitra.request(`/partner/orders/${createdOrder.result.orderId}`)
+  assert.equal(myDetail.response.status, 200)
+  assert.equal(myDetail.result.statusHistory.length, 1)
+
+  assert.equal((await mitra.request(`/partner/orders/${orderB.result.orderId}`)).response.status, 404)
+  assert.equal((await mitra.request('/orders')).response.status, 403)
+  assert.equal((await mitra.request('/partners')).response.status, 403)
+  assert.equal((await mitra.request('/sales')).response.status, 403)
+  assert.equal((await mitra.request('/staff')).response.status, 403)
+  assert.equal((await mitra.request('/variants/keripik-kentang-250g/movements', {
+    method: 'POST',
+    body: { type: 'stock_out', quantity: 1, reason: 'Tidak diizinkan' },
+  })).response.status, 403)
+})

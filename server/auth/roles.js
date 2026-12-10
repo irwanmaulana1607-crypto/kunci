@@ -35,6 +35,12 @@ const ROLE_PERMISSIONS = {
     'orders:read',
     'orders:write',
   ]),
+  PARTNER: new Set([
+    'dashboard:read',
+    'products:read',
+    'partner_orders:read',
+    'partner_orders:write',
+  ]),
 }
 
 export const ADMIN_ROLES = Object.freeze(Object.keys(ROLE_PERMISSIONS))

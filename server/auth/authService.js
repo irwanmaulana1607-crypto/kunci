@@ -45,6 +45,7 @@ function safeUser(user) {
     id: user.id,
     email: user.email,
     role: user.role,
+    partnerId: user.partnerId || null,
     forcePasswordChange: user.forcePasswordChange,
   }
 }

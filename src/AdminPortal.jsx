@@ -10,10 +10,12 @@ function PageFrame({ children }) {
   )
 }
 
-export function AdminLoginPage() {
+export function AdminLoginPage({ initialMode = 'admin' }) {
+  const [mode, setMode] = useState(initialMode === 'partner' ? 'partner' : 'admin')
   const [csrfReady, setCsrfReady] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const isPartnerMode = mode === 'partner'
 
   useEffect(() => {
     let active = true
@@ -60,12 +62,40 @@ export function AdminLoginPage() {
   return (
     <PageFrame>
       <a href="/" className="font-display text-2xl font-extrabold">KUNCI<span className="text-kunci-orange">.</span></a>
-      <p className="mt-8 text-xs font-bold uppercase tracking-[.2em] text-kunci-red">Portal administrator</p>
-      <h1 className="mt-2 font-display text-3xl font-extrabold">Masuk ke sistem</h1>
-      <p className="mt-2 text-sm text-kunci-ink/65">Gunakan akun yang disiapkan oleh administrator.</p>
+      <div role="tablist" aria-label="Pilih tipe akun" className="mt-6 grid grid-cols-2 gap-2 rounded-2xl bg-kunci-cream p-1.5">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={!isPartnerMode}
+          onClick={() => { setMode('admin'); setError('') }}
+          className={`rounded-xl px-3 py-2 text-xs font-bold transition-colors ${!isPartnerMode ? 'bg-kunci-ink text-kunci-cream' : 'text-kunci-ink/65 hover:text-kunci-ink'}`}
+        >
+          Admin / Staf
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={isPartnerMode}
+          onClick={() => { setMode('partner'); setError('') }}
+          className={`rounded-xl px-3 py-2 text-xs font-bold transition-colors ${isPartnerMode ? 'bg-kunci-red text-kunci-cream' : 'text-kunci-ink/65 hover:text-kunci-ink'}`}
+        >
+          Login as Mitra
+        </button>
+      </div>
+      <p className="mt-6 text-xs font-bold uppercase tracking-[.2em] text-kunci-red">
+        {isPartnerMode ? 'Portal mitra' : 'Portal administrator'}
+      </p>
+      <h1 className="mt-2 font-display text-3xl font-extrabold">
+        {isPartnerMode ? 'Masuk sebagai Mitra' : 'Masuk ke sistem'}
+      </h1>
+      <p className="mt-2 text-sm text-kunci-ink/65">
+        {isPartnerMode
+          ? 'Gunakan email dan kata sandi akun mitra yang diberikan oleh admin Pedasan Kunchung.'
+          : 'Gunakan akun admin atau staf yang disiapkan oleh administrator.'}
+      </p>
       <form onSubmit={submit} className="mt-7 space-y-4">
         <label className="block text-sm font-bold" htmlFor="admin-email">Email
-          <input id="admin-email" name="email" type="email" autoComplete="username" required maxLength="254" className="mt-1 w-full rounded-xl border border-kunci-ink/20 px-4 py-3 font-normal" />
+          <input id="admin-email" name="email" type="email" autoComplete="username" required maxLength="254" className="mt-1 w-full rounded-xl border border-kunci-ink/20 px-4 py-3 font-normal" placeholder={isPartnerMode ? 'mitra@toko.com' : ''} />
         </label>
         <label className="block text-sm font-bold" htmlFor="admin-password">Kata sandi
           <input id="admin-password" name="password" type="password" autoComplete="current-password" required className="mt-1 w-full rounded-xl border border-kunci-ink/20 px-4 py-3 font-normal" />

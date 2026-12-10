@@ -25,7 +25,7 @@ const IMPORT_ORDER = [
 const COLUMNS = {
   products: ['id', 'name', 'description', 'image', 'tone', 'active', 'sort_order', 'created_at', 'updated_at'],
   partners: ['id', 'partner_code', 'partner_name', 'contact_person', 'phone', 'address', 'status', 'created_at', 'updated_at'],
-  users: ['id', 'email', 'password_hash', 'role', 'active', 'force_password_change', 'created_by', 'created_at', 'updated_at', 'last_login_at'],
+  users: ['id', 'email', 'password_hash', 'role', 'partner_id', 'active', 'force_password_change', 'created_by', 'created_at', 'updated_at', 'last_login_at'],
   variants: ['variant_id', 'product_id', 'label', 'unit_price', 'active', 'stock', 'minimum_stock', 'flavor', 'package_size', 'created_at', 'updated_at'],
   orders: ['order_id', 'checkout_id', 'request_hash', 'source', 'customer_first_name', 'customer_last_name', 'customer_name', 'customer_email', 'customer_phone', 'customer_address', 'customer_city', 'customer_postal_code', 'notes', 'amount', 'fulfillment_status', 'payment_status', 'payment_method', 'transaction_status', 'fraud_status', 'snap_token', 'created_at', 'updated_at', 'partner_id'],
   login_rate_limits: ['key_hash', 'hit_count', 'reset_at'],

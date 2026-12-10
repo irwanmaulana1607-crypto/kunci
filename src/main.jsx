@@ -9,11 +9,13 @@ const route = window.location.pathname.replace(/\/+$/, '') || '/'
 const App = route === '/demo'
   ? Demo
   : route === '/admin/login'
-    ? AdminLoginPage
-    : route === '/admin/dashboard'
-      ? AdminDashboardRoute
-      : route === '/admin' || route.startsWith('/admin/')
-        ? AdminLanding
-        : Home
+    ? () => <AdminLoginPage initialMode="admin" />
+    : route === '/mitra/login'
+      ? () => <AdminLoginPage initialMode="partner" />
+      : route === '/admin/dashboard' || route === '/mitra/dashboard'
+        ? AdminDashboardRoute
+        : route === '/admin' || route.startsWith('/admin/') || route === '/mitra' || route.startsWith('/mitra/')
+          ? AdminLanding
+          : Home
 
 createRoot(document.getElementById('root')).render(<React.StrictMode><App /></React.StrictMode>)

@@ -70,6 +70,39 @@ function validatePartnerFields(body, partial = false) {
   return fields
 }
 
+function parsePartnerOrderPayload(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw invalid('Data pesanan tidak valid.')
+  const email = body.email === undefined || body.email === ''
+    ? ''
+    : typeof body.email === 'string' && EMAIL_PATTERN.test(body.email.trim())
+      ? body.email.trim().toLowerCase()
+      : null
+  if (email === null) throw invalid('Email pelanggan tidak valid.')
+  const notes = body.notes === undefined || body.notes === ''
+    ? ''
+    : typeof body.notes === 'string' && body.notes.trim().length <= 500
+      ? body.notes.trim()
+      : null
+  if (notes === null) throw invalid('Catatan pesanan tidak valid.')
+  if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 30) {
+    throw invalid('Pesanan harus memiliki 1 sampai 30 item.')
+  }
+  const seen = new Set()
+  const requestItems = body.items.map((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw invalid('Item pesanan tidak valid.')
+    if (typeof item.variantId !== 'string' || !VARIANT_ID_PATTERN.test(item.variantId)) {
+      throw invalid('Varian pesanan tidak valid.')
+    }
+    if (!Number.isSafeInteger(item.quantity) || item.quantity < 1 || item.quantity > 10000) {
+      throw invalid('Jumlah item harus lebih dari nol.')
+    }
+    if (seen.has(item.variantId)) throw invalid('Varian yang sama tidak boleh dicantumkan dua kali.')
+    seen.add(item.variantId)
+    return { variantId: item.variantId, quantity: item.quantity }
+  })
+  return { email, notes, requestItems }
+}
+
 function createOrderId() {
   return `KUNCI-${Date.now().toString(36).toUpperCase()}-${randomBytes(6).toString('hex').toUpperCase()}`
 }
@@ -89,33 +122,61 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
     return next()
   })
 
-  router.get('/summary', requirePermission('dashboard:read'), async (request, response) => {
-    const summary = await store.getSummary()
-    const visible = {}
-    if (hasPermission(request.adminUser.role, 'products:read')) {
-      Object.assign(visible, {
-        productCount: summary.productCount,
-        variantCount: summary.variantCount,
-        availableStock: summary.availableStock,
-        safeStockCount: summary.safeStockCount,
-        lowStockCount: summary.lowStockCount,
-        restockCount: summary.restockCount,
-        outOfStockCount: summary.outOfStockCount,
-      })
+  router.get('/summary', requirePermission('dashboard:read'), async (request, response, next) => {
+    try {
+      if (request.adminUser.role === 'PARTNER') {
+        const partnerId = request.adminUser.partnerId
+        const [catalog, partner, partnerOrders] = await Promise.all([
+          store.getCatalog({ includeInactive: false }),
+          partnerId ? store.getPartner(partnerId) : Promise.resolve(undefined),
+          partnerId ? store.listOrders({ partnerId }) : Promise.resolve([]),
+        ])
+        const activeVariants = catalog.flatMap((product) => product.variants.filter((variant) => variant.active))
+        return response.json({
+          productCount: catalog.length,
+          variantCount: activeVariants.filter((variant) => variant.available).length,
+          availableStock: activeVariants.reduce((sum, variant) => sum + variant.stock, 0),
+          partnerProfile: partner || null,
+          partnerOrderCount: partnerOrders.length,
+          recentOrders: partnerOrders.slice(0, 5).map((order) => ({
+            orderId: order.orderId,
+            customerName: order.customer?.name || partner?.partnerName || order.orderId,
+            amount: order.amount,
+            fulfillmentStatus: order.fulfillmentStatus,
+            paymentStatus: order.paymentStatus,
+            createdAt: order.createdAt,
+          })),
+        })
+      }
+      const summary = await store.getSummary()
+      const visible = {}
+      if (hasPermission(request.adminUser.role, 'products:read')) {
+        Object.assign(visible, {
+          productCount: summary.productCount,
+          variantCount: summary.variantCount,
+          availableStock: summary.availableStock,
+          safeStockCount: summary.safeStockCount,
+          lowStockCount: summary.lowStockCount,
+          restockCount: summary.restockCount,
+          outOfStockCount: summary.outOfStockCount,
+        })
+      }
+      if (hasPermission(request.adminUser.role, 'orders:read')) {
+        visible.orderCount = summary.orderCount
+        visible.recentOrders = summary.recentOrders
+      }
+      if (hasPermission(request.adminUser.role, 'reports:read')) {
+        visible.paidOrderCount = summary.paidOrderCount
+        visible.paidSales = summary.paidSales
+      }
+      return response.json(visible)
+    } catch (error) {
+      return next(error)
     }
-    if (hasPermission(request.adminUser.role, 'orders:read')) {
-      visible.orderCount = summary.orderCount
-      visible.recentOrders = summary.recentOrders
-    }
-    if (hasPermission(request.adminUser.role, 'reports:read')) {
-      visible.paidOrderCount = summary.paidOrderCount
-      visible.paidSales = summary.paidSales
-    }
-    response.json(visible)
   })
 
-  router.get('/catalog', requirePermission('products:read'), async (_request, response) => {
-    response.json(await store.getCatalog({ includeInactive: true }))
+  router.get('/catalog', requirePermission('products:read'), async (request, response) => {
+    response.json(await store.getCatalog({ includeInactive: request.adminUser.role !== 'PARTNER' }))
   })
 
   router.post('/products', requirePermission('products:write'), async (request, response, next) => {
@@ -398,39 +459,11 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
   router.post('/orders', requirePermission('orders:write'), async (request, response, next) => {
     try {
       const body = request.body
-      if (!body || typeof body !== 'object' || Array.isArray(body)) throw invalid('Data pesanan tidak valid.')
+      const { email, notes, requestItems } = parsePartnerOrderPayload(body)
       const partnerId = typeof body.partnerId === 'string' && /^[a-z0-9_-]{3,80}$/i.test(body.partnerId)
         ? body.partnerId
         : null
       if (!partnerId) throw invalid('Pilih mitra terdaftar yang valid.')
-      const email = body.email === undefined || body.email === ''
-        ? ''
-        : typeof body.email === 'string' && EMAIL_PATTERN.test(body.email.trim())
-          ? body.email.trim().toLowerCase()
-          : null
-      if (email === null) throw invalid('Email pelanggan tidak valid.')
-      const notes = body.notes === undefined || body.notes === ''
-        ? ''
-        : typeof body.notes === 'string' && body.notes.trim().length <= 500
-          ? body.notes.trim()
-          : null
-      if (notes === null) throw invalid('Catatan pesanan tidak valid.')
-      if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 30) {
-        throw invalid('Pesanan harus memiliki 1 sampai 30 item.')
-      }
-      const seen = new Set()
-      const requestItems = body.items.map((item) => {
-        if (!item || typeof item !== 'object' || Array.isArray(item)) throw invalid('Item pesanan tidak valid.')
-        if (typeof item.variantId !== 'string' || !VARIANT_ID_PATTERN.test(item.variantId)) {
-          throw invalid('Varian pesanan tidak valid.')
-        }
-        if (!Number.isSafeInteger(item.quantity) || item.quantity < 1 || item.quantity > 10000) {
-          throw invalid('Jumlah item harus lebih dari nol.')
-        }
-        if (seen.has(item.variantId)) throw invalid('Varian yang sama tidak boleh dicantumkan dua kali.')
-        seen.add(item.variantId)
-        return { variantId: item.variantId, quantity: item.quantity }
-      })
       let paymentStatus = 'unpaid'
       if (body.paymentStatus !== undefined) {
         if (body.paymentStatus !== 'unpaid' && body.paymentStatus !== 'paid') {
@@ -458,6 +491,91 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
         amount: order.amount,
         itemCount: order.items.length,
         paymentStatus: order.paymentStatus,
+      })
+      response.status(201).json(order)
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  router.get('/partner/profile', requirePermission('partner_orders:read'), async (request, response, next) => {
+    try {
+      if (!request.adminUser.partnerId) {
+        throw storeError(403, 'Akun mitra belum terhubung ke profil mitra.', 'PARTNER_REQUIRED')
+      }
+      const partner = await store.getPartner(request.adminUser.partnerId)
+      if (!partner) throw storeError(404, 'Mitra tidak ditemukan.', 'PARTNER_NOT_FOUND')
+      response.json(partner)
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  router.get('/partner/orders', requirePermission('partner_orders:read'), async (request, response, next) => {
+    try {
+      if (!request.adminUser.partnerId) {
+        throw storeError(403, 'Akun mitra belum terhubung ke profil mitra.', 'PARTNER_REQUIRED')
+      }
+      const search = typeof request.query.search === 'string' ? request.query.search.trim().slice(0, 80) : ''
+      const status = typeof request.query.status === 'string' ? request.query.status.trim() : ''
+      if (status && !ORDER_STATUSES.includes(status)) throw invalid('Filter status pesanan tidak valid.')
+      const from = validateDate(request.query.from, 'Tanggal mulai')
+      const to = validateDate(request.query.to, 'Tanggal akhir')
+      if (from && to && from > to) throw invalid('Rentang tanggal tidak valid.')
+      response.json(await store.listOrders({
+        search,
+        status,
+        from,
+        to,
+        partnerId: request.adminUser.partnerId,
+      }))
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  router.get('/partner/orders/:orderId', requirePermission('partner_orders:read'), async (request, response, next) => {
+    try {
+      if (!request.adminUser.partnerId) {
+        throw storeError(403, 'Akun mitra belum terhubung ke profil mitra.', 'PARTNER_REQUIRED')
+      }
+      if (!ORDER_ID_PATTERN.test(request.params.orderId)) throw invalid('Nomor pesanan tidak valid.')
+      const order = await store.getOrderDetail(request.params.orderId)
+      if (!order || order.paymentStatus === 'creation_failed' || order.partnerId !== request.adminUser.partnerId) {
+        throw storeError(404, 'Pesanan tidak ditemukan.', 'ORDER_NOT_FOUND')
+      }
+      response.json(order)
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  router.post('/partner/orders', requirePermission('partner_orders:write'), async (request, response, next) => {
+    try {
+      if (!request.adminUser.partnerId) {
+        throw storeError(403, 'Akun mitra belum terhubung ke profil mitra.', 'PARTNER_REQUIRED')
+      }
+      const { email, notes, requestItems } = parsePartnerOrderPayload(request.body)
+      const items = await store.resolveItems(requestItems)
+      const amount = items.reduce((total, item) => total + item.unitPrice * item.quantity, 0)
+      const order = await store.createPartnerOrder({
+        orderId: createOrderId(),
+        partnerId: request.adminUser.partnerId,
+        source: 'partner',
+        customer: { email },
+        notes,
+        items,
+        amount,
+        paymentStatus: 'unpaid',
+        paymentMethod: null,
+        fulfillmentStatus: 'Baru',
+        createdAt: new Date().toISOString(),
+        createdBy: request.adminUser.id,
+      })
+      await store.writeAuditLog(request.adminUser.id, 'order.created', 'order', order.orderId, {
+        amount: order.amount,
+        itemCount: order.items.length,
+        source: 'partner_portal',
       })
       response.status(201).json(order)
     } catch (error) {
@@ -540,16 +658,23 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
       if (email.length > 254 || !EMAIL_PATTERN.test(email) || !ADMIN_ROLES.includes(role)) {
         throw invalid('Email atau role akun tidak valid.')
       }
+      const partnerId = role === 'PARTNER'
+        ? (typeof request.body?.partnerId === 'string' ? request.body.partnerId.trim() : '')
+        : null
+      if (role === 'PARTNER' && !/^[a-z0-9_-]{3,80}$/i.test(partnerId)) {
+        throw invalid('Pilih mitra terdaftar yang valid untuk akun mitra.')
+      }
       const temporaryPassword = randomBytes(18).toString('base64url')
       const user = await store.createAdminUser({
         id: request.auth.newUserId(),
         email,
         passwordHash: await request.auth.hashPassword(temporaryPassword),
         role,
+        partnerId,
         forcePasswordChange: true,
         createdBy: request.adminUser.id,
       })
-      await store.writeAuditLog(request.adminUser.id, 'staff.created', 'user', user.id, { email, role })
+      await store.writeAuditLog(request.adminUser.id, 'staff.created', 'user', user.id, { email, role, partnerId })
       response.status(201).json({ user, temporaryPassword })
     } catch (error) {
       next(error)
@@ -567,6 +692,12 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
       if (body.role !== undefined) {
         if (!ADMIN_ROLES.includes(body.role)) throw invalid('Role akun tidak valid.')
         changes.role = body.role
+      }
+      if (body.partnerId !== undefined) {
+        if (body.partnerId !== null && (typeof body.partnerId !== 'string' || !/^[a-z0-9_-]{3,80}$/i.test(body.partnerId))) {
+          throw invalid('Mitra akun tidak valid.')
+        }
+        changes.partnerId = body.partnerId
       }
       if (body.active !== undefined) {
         if (typeof body.active !== 'boolean') throw invalid('Status akun tidak valid.')

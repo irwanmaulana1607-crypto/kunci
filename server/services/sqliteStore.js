@@ -351,6 +351,40 @@ export function createDatabase(filename = ':memory:') {
   })
   backfillLegacyPartnerOrders()
 
+  const userColumns = new Set(db.pragma('table_info(users)').map((column) => column.name))
+  const userTableSql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'").pluck().get() || ''
+  if (!userColumns.has('partner_id') || !userTableSql.includes("'PARTNER'")) {
+    db.pragma('foreign_keys = OFF')
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE users_partner_migration (
+          id TEXT PRIMARY KEY,
+          email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+          password_hash TEXT NOT NULL,
+          role TEXT NOT NULL CHECK (role IN ('SUPER_ADMIN', 'ADMIN', 'INVENTORY_STAFF', 'ORDER_STAFF', 'PARTNER')),
+          partner_id TEXT REFERENCES partners(id) ON DELETE SET NULL,
+          active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+          force_password_change INTEGER NOT NULL DEFAULT 0 CHECK (force_password_change IN (0, 1)),
+          created_by TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          last_login_at TEXT
+        );
+        INSERT INTO users_partner_migration (
+          id, email, password_hash, role, partner_id, active, force_password_change,
+          created_by, created_at, updated_at, last_login_at
+        )
+        SELECT id, email, password_hash, role, ${userColumns.has('partner_id') ? 'partner_id' : 'NULL'},
+          active, force_password_change, created_by, created_at, updated_at, last_login_at
+        FROM users;
+        DROP TABLE users;
+        ALTER TABLE users_partner_migration RENAME TO users;
+      `)
+    })()
+    db.pragma('foreign_keys = ON')
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS users_partner_id_idx ON users(partner_id)')
+
   const variantColumns = new Set(db.pragma('table_info(variants)').map((column) => column.name))
   if (!variantColumns.has('flavor')) {
     db.exec("ALTER TABLE variants ADD COLUMN flavor TEXT NOT NULL DEFAULT ''")
@@ -980,6 +1014,7 @@ export function createKunciStore(db) {
       id: row.id,
       email: row.email,
       role: row.role,
+      partnerId: row.partner_id || null,
       active: Boolean(row.active),
       forcePasswordChange: Boolean(row.force_password_change),
       createdAt: row.created_at,
@@ -998,13 +1033,24 @@ export function createKunciStore(db) {
     return row ? { ...adminUserFromRow(row), passwordHash: row.password_hash } : undefined
   }
 
-  function createAdminUser({ id, email, passwordHash, role, forcePasswordChange = false, createdBy = null }) {
+  function resolveUserPartnerId(role, partnerId) {
+    if (role !== 'PARTNER') return null
+    if (typeof partnerId !== 'string' || !partnerId.trim()) {
+      throw storeError(400, 'Akun mitra wajib terhubung ke mitra aktif di direktori.', 'PARTNER_REQUIRED')
+    }
+    const partner = db.prepare('SELECT id FROM partners WHERE id = ?').get(partnerId.trim())
+    if (!partner) throw storeError(404, 'Mitra tidak ditemukan.', 'PARTNER_NOT_FOUND')
+    return partner.id
+  }
+
+  function createAdminUser({ id, email, passwordHash, role, partnerId = null, forcePasswordChange = false, createdBy = null }) {
     const now = new Date().toISOString()
+    const resolvedPartnerId = resolveUserPartnerId(role, partnerId)
     try {
       db.prepare(`
-        INSERT INTO users (id, email, password_hash, role, force_password_change, created_by, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(id, email, passwordHash, role, forcePasswordChange ? 1 : 0, createdBy, now, now)
+        INSERT INTO users (id, email, password_hash, role, partner_id, force_password_change, created_by, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(id, email, passwordHash, role, resolvedPartnerId, forcePasswordChange ? 1 : 0, createdBy, now, now)
     } catch (error) {
       if (String(error?.code || '').startsWith('SQLITE_CONSTRAINT')) {
         throw storeError(409, 'Akun dengan email tersebut sudah terdaftar.', 'ADMIN_EMAIL_EXISTS')
@@ -1020,6 +1066,8 @@ export function createKunciStore(db) {
       if (!current) throw storeError(404, 'Akun admin tidak ditemukan.', 'ADMIN_NOT_FOUND')
       const role = changes.role ?? current.role
       const active = changes.active === undefined ? current.active : Number(changes.active)
+      const requestedPartnerId = changes.partnerId !== undefined ? changes.partnerId : current.partner_id
+      const partnerId = resolveUserPartnerId(role, requestedPartnerId)
       if (current.active && current.role === 'SUPER_ADMIN' && (!active || role !== 'SUPER_ADMIN')) {
         const remaining = db.prepare(`
           SELECT COUNT(*) AS count FROM users
@@ -1029,9 +1077,9 @@ export function createKunciStore(db) {
           throw storeError(409, 'Minimal harus ada satu SUPER_ADMIN aktif.', 'LAST_SUPER_ADMIN')
         }
       }
-      db.prepare('UPDATE users SET role = ?, active = ?, updated_at = ? WHERE id = ?')
-        .run(role, active, new Date().toISOString(), userId)
-      if (!active || role !== current.role) {
+      db.prepare('UPDATE users SET role = ?, partner_id = ?, active = ?, updated_at = ? WHERE id = ?')
+        .run(role, partnerId, active, new Date().toISOString(), userId)
+      if (!active || role !== current.role || partnerId !== (current.partner_id || null)) {
         db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId)
       }
       return adminUserFromRow(db.prepare('SELECT * FROM users WHERE id = ?').get(userId))
@@ -1065,9 +1113,13 @@ export function createKunciStore(db) {
 
   function listAdminUsers() {
     return db.prepare(`
-      SELECT id, email, role, active, force_password_change AS forcePasswordChange,
-        created_at AS createdAt, updated_at AS updatedAt, last_login_at AS lastLoginAt
-      FROM users ORDER BY created_at
+      SELECT u.id, u.email, u.role, u.partner_id AS partnerId,
+        p.partner_code AS partnerCode, p.partner_name AS partnerName,
+        u.active, u.force_password_change AS forcePasswordChange,
+        u.created_at AS createdAt, u.updated_at AS updatedAt, u.last_login_at AS lastLoginAt
+      FROM users u
+      LEFT JOIN partners p ON p.id = u.partner_id
+      ORDER BY u.created_at
     `).all().map((row) => ({ ...row, active: Boolean(row.active), forcePasswordChange: Boolean(row.forcePasswordChange) }))
   }
 
@@ -1082,7 +1134,7 @@ export function createKunciStore(db) {
     const row = db.prepare(`
       SELECT s.token_hash AS tokenHash, s.user_id AS userId, s.csrf_hash AS csrfHash,
         s.created_at AS createdAt, s.expires_at AS expiresAt,
-        u.id, u.email, u.role, u.active, u.force_password_change AS forcePasswordChange,
+        u.id, u.email, u.role, u.partner_id AS partnerId, u.active, u.force_password_change AS forcePasswordChange,
         u.password_hash AS passwordHash, u.created_at AS userCreatedAt,
         u.updated_at AS userUpdatedAt, u.last_login_at AS lastLoginAt
       FROM sessions s LEFT JOIN users u ON u.id = s.user_id
@@ -1099,6 +1151,7 @@ export function createKunciStore(db) {
         id: row.id,
         email: row.email,
         role: row.role,
+        partner_id: row.partnerId,
         active: row.active,
         force_password_change: row.forcePasswordChange,
         created_at: row.userCreatedAt,
@@ -1238,9 +1291,13 @@ export function createKunciStore(db) {
     `).all(...params)
   }
 
-  function listOrders({ search = '', status = '', from = '', to = '' } = {}) {
+  function listOrders({ search = '', status = '', from = '', to = '', partnerId = '' } = {}) {
     const clauses = ["payment_status != 'creation_failed'"]
     const params = []
+    if (partnerId) {
+      clauses.push('partner_id = ?')
+      params.push(partnerId)
+    }
     if (search) {
       const query = `%${search.toLocaleLowerCase('id-ID').replace(/[%_]/g, '')}%`
       clauses.push('(LOWER(customer_name) LIKE ? OR LOWER(order_id) LIKE ?)')
