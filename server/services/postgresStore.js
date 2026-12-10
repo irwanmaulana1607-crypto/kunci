@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { PRODUCTS } from '../../shared/products.js'
 
 const ORDER_STATUSES = ['Baru', 'Diproses', 'Siap Dikirim', 'Selesai', 'Dibatalkan']
+const SCHEMA_INIT_LOCK_ID = 851239846
 const ADMIN_USER_LOCK_ID = 851239847
 const PRODUCT_ORDER_LOCK_ID = 851239848
 const NEXT_STATUSES = {
@@ -274,31 +275,59 @@ export function createPostgresRateLimitStore(pool) {
   return new PostgresRateLimitStore(pool)
 }
 
+async function isSchemaAndSeedReady(pool) {
+  const { rows } = await pool.query(`
+    SELECT
+      to_regclass('public.products') IS NOT NULL
+      AND to_regclass('public.variants') IS NOT NULL
+      AND to_regclass('public.partners') IS NOT NULL
+      AND to_regclass('public.users') IS NOT NULL
+      AND to_regclass('public.orders') IS NOT NULL
+      AND to_regclass('public.login_rate_limits') IS NOT NULL
+      AND to_regclass('public.sessions') IS NOT NULL
+      AND to_regclass('public.order_items') IS NOT NULL
+      AND to_regclass('public.stock_movements') IS NOT NULL
+      AND to_regclass('public.order_status_history') IS NOT NULL
+      AND to_regclass('public.audit_logs') IS NOT NULL
+      AND to_regclass('public.email_logs') IS NOT NULL AS has_schema
+  `)
+  if (!rows[0]?.has_schema) return false
+  const seedCheck = await pool.query(`
+    SELECT
+      EXISTS (SELECT 1 FROM products) AS has_products,
+      EXISTS (SELECT 1 FROM variants WHERE package_size = '') AS needs_backfill
+  `)
+  return Boolean(seedCheck.rows[0]?.has_products && !seedCheck.rows[0]?.needs_backfill)
+}
+
 export async function createPostgresStore(pool) {
-  const schema = await readFile(new URL('../migrations/postgres/001_initial.sql', import.meta.url), 'utf8')
-  await transaction(pool, async (client) => {
-    await client.query(schema)
-    const now = new Date().toISOString()
-    for (const [index, product] of PRODUCTS.entries()) {
-      await client.query(`
-        INSERT INTO products (id, name, description, image, tone, active, sort_order, created_at, updated_at)
-        VALUES ($1, $2, $3, $4, $5, 1, $6, $7, $7)
-        ON CONFLICT DO NOTHING
-      `, [product.id, product.name, product.text, product.img, product.tone, index + 1, now])
-      await client.query(`
-        INSERT INTO variants (
-          variant_id, product_id, label, unit_price, active, stock,
-          minimum_stock, flavor, package_size, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, 1, 0, 5, 'Pedas', $3, $5, $5)
-        ON CONFLICT DO NOTHING
-      `, [`${product.id}-250g`, product.id, product.shape, product.unitPrice, now])
-      await client.query(`
-        UPDATE variants SET flavor = 'Pedas', package_size = label
-        WHERE product_id = $1 AND label = $2 AND flavor = '' AND package_size = ''
-      `, [product.id, product.shape])
-    }
-    await client.query("UPDATE variants SET package_size = label WHERE package_size = ''")
-  })
+  if (!(await isSchemaAndSeedReady(pool))) {
+    const schema = await readFile(new URL('../migrations/postgres/001_initial.sql', import.meta.url), 'utf8')
+    await transaction(pool, async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock($1)', [SCHEMA_INIT_LOCK_ID])
+      await client.query(schema)
+      const now = new Date().toISOString()
+      for (const [index, product] of PRODUCTS.entries()) {
+        await client.query(`
+          INSERT INTO products (id, name, description, image, tone, active, sort_order, created_at, updated_at)
+          VALUES ($1, $2, $3, $4, $5, 1, $6, $7, $7)
+          ON CONFLICT DO NOTHING
+        `, [product.id, product.name, product.text, product.img, product.tone, index + 1, now])
+        await client.query(`
+          INSERT INTO variants (
+            variant_id, product_id, label, unit_price, active, stock,
+            minimum_stock, flavor, package_size, created_at, updated_at
+          ) VALUES ($1, $2, $3, $4, 1, 0, 5, 'Pedas', $3, $5, $5)
+          ON CONFLICT DO NOTHING
+        `, [`${product.id}-250g`, product.id, product.shape, product.unitPrice, now])
+        await client.query(`
+          UPDATE variants SET flavor = 'Pedas', package_size = label
+          WHERE product_id = $1 AND label = $2 AND flavor = '' AND package_size = ''
+        `, [product.id, product.shape])
+      }
+      await client.query("UPDATE variants SET package_size = label WHERE package_size = ''")
+    })
+  }
 
   async function getVariant(variantId, client = pool) {
     const row = await variantRow(client, variantId)

@@ -30,7 +30,7 @@ class SchemaPool {
   }
 }
 
-test('PostgreSQL initializer applies schema transactionally and leaves the supplied pool owned by its caller', async () => {
+test('PostgreSQL initializer applies schema transactionally with advisory lock and leaves pool owned by caller', async () => {
   const pool = new SchemaPool()
   const store = await createPostgresStore(pool)
 
@@ -38,13 +38,33 @@ test('PostgreSQL initializer applies schema transactionally and leaves the suppl
   assert.equal(typeof store.getVariant, 'function')
   assert.equal(typeof store.createRateLimitStore, 'function')
   assert.ok(store.createRateLimitStore() instanceof PostgresRateLimitStore)
-  assert.equal(pool.statements[0].text, 'BEGIN')
-  assert.match(pool.statements[1].text, /CREATE TABLE IF NOT EXISTS products/)
+  const beginIndex = pool.statements.findIndex((s) => s.text === 'BEGIN')
+  assert.ok(beginIndex >= 1)
+  assert.match(pool.statements[beginIndex + 1].text, /pg_advisory_xact_lock/)
+  assert.match(pool.statements[beginIndex + 2].text, /CREATE TABLE IF NOT EXISTS products/)
   assert.equal(pool.statements.at(-1).text, 'COMMIT')
   assert.equal(pool.releaseCount, 1)
 
   await store.close()
   assert.equal(pool.endCount, 0)
+})
+
+test('PostgreSQL initializer skips DDL and seed writes when schema and products already exist', async () => {
+  const statements = []
+  const pool = {
+    async query(text) {
+      statements.push(text)
+      if (text.includes("to_regclass('public.products')")) return { rows: [{ has_schema: true }], rowCount: 1 }
+      if (text.includes('EXISTS (SELECT 1 FROM products)')) return { rows: [{ has_products: true, needs_backfill: false }], rowCount: 1 }
+      throw new Error(`Unexpected write or DDL query: ${text}`)
+    },
+    async connect() {
+      throw new Error('Should not open a write transaction when already initialized')
+    },
+  }
+  const store = await createPostgresStore(pool)
+  assert.equal(store.db, pool)
+  assert.equal(statements.length, 2)
 })
 
 test('PostgreSQL rate-limit factory exposes the async Store interface', async () => {
