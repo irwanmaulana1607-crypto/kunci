@@ -574,6 +574,9 @@ export async function createPostgresStore(pool) {
       }
       await reserveItems(client, partnerOrder)
       await insertOrder(client, partnerOrder)
+      if (partnerOrder.paymentStatus === 'paid') {
+        await commitOrderReservation(client, order.orderId)
+      }
       const orderResult = await client.query('SELECT * FROM orders WHERE order_id = $1', [order.orderId])
       return orderFromRow(client, orderResult.rows[0])
     })
@@ -602,31 +605,35 @@ export async function createPostgresStore(pool) {
     })
   }
 
+  async function commitOrderReservation(client, orderId) {
+    const { rows } = await client.query(`
+      SELECT v.*, oi.quantity FROM order_items oi
+      JOIN variants v ON v.variant_id = oi.variant_id
+      WHERE oi.order_id = $1 ORDER BY v.variant_id FOR UPDATE OF v
+    `, [orderId])
+    for (const row of rows) {
+      const existing = await client.query(`
+        SELECT 1 FROM stock_movements
+        WHERE order_id = $1 AND variant_id = $2 AND movement_type = 'reservation_commit'
+      `, [orderId, row.variant_id])
+      if (existing.rows[0]) continue
+      await appendMovement(client, {
+        variant: row,
+        type: 'reservation_commit',
+        quantity: number(row.quantity),
+        delta: 0,
+        previousStock: number(row.stock),
+        newStock: number(row.stock),
+        reason: `Pembayaran terverifikasi untuk pesanan ${orderId}`,
+        orderId,
+      })
+    }
+  }
+
   async function commitReservation(orderId) {
     await transaction(pool, async (client) => {
       await client.query('SELECT order_id FROM orders WHERE order_id = $1 FOR UPDATE', [orderId])
-      const { rows } = await client.query(`
-        SELECT v.*, oi.quantity FROM order_items oi
-        JOIN variants v ON v.variant_id = oi.variant_id
-        WHERE oi.order_id = $1 ORDER BY v.variant_id FOR UPDATE OF v
-      `, [orderId])
-      for (const row of rows) {
-        const existing = await client.query(`
-          SELECT 1 FROM stock_movements
-          WHERE order_id = $1 AND variant_id = $2 AND movement_type = 'reservation_commit'
-        `, [orderId, row.variant_id])
-        if (existing.rows[0]) continue
-        await appendMovement(client, {
-          variant: row,
-          type: 'reservation_commit',
-          quantity: number(row.quantity),
-          delta: 0,
-          previousStock: number(row.stock),
-          newStock: number(row.stock),
-          reason: `Pembayaran terverifikasi untuk pesanan ${orderId}`,
-          orderId,
-        })
-      }
+      await commitOrderReservation(client, orderId)
     })
   }
 
@@ -1241,6 +1248,36 @@ export async function createPostgresStore(pool) {
     })
   }
 
+  async function markPartnerOrderPaid(orderId) {
+    return transaction(pool, async (client) => {
+      const { rows } = await client.query('SELECT * FROM orders WHERE order_id = $1 FOR UPDATE', [orderId])
+      const row = rows[0]
+      if (!row || row.payment_status === 'creation_failed') {
+        throw storeError(404, 'Pesanan tidak ditemukan.', 'ORDER_NOT_FOUND')
+      }
+      if (row.source !== 'partner') {
+        throw storeError(400, 'Pembayaran pesanan online hanya dapat dikonfirmasi melalui Midtrans.', 'INVALID_ORDER_SOURCE')
+      }
+      if (row.fulfillment_status === 'Dibatalkan') {
+        throw storeError(409, 'Pesanan yang dibatalkan tidak dapat ditandai lunas.', 'ORDER_CANCELLED')
+      }
+      if (row.payment_status === 'paid') return orderFromRow(client, row, true)
+
+      const now = new Date().toISOString()
+      await client.query(`
+        UPDATE orders
+        SET payment_status = 'paid',
+            payment_method = COALESCE(payment_method, 'partner_direct'),
+            updated_at = $1
+        WHERE order_id = $2
+      `, [now, orderId])
+      await commitOrderReservation(client, orderId)
+
+      const updated = await client.query('SELECT * FROM orders WHERE order_id = $1', [orderId])
+      return orderFromRow(client, updated.rows[0], true)
+    })
+  }
+
   async function get(orderId) {
     const { rows } = await pool.query('SELECT * FROM orders WHERE order_id = $1', [orderId])
     return orderFromRow(pool, rows[0])
@@ -1317,6 +1354,7 @@ export async function createPostgresStore(pool) {
     getByCheckoutId,
     getOrderDetail,
     updateFulfillmentStatus,
+    markPartnerOrderPaid,
     persist,
   }
   const store = {

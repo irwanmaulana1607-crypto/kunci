@@ -657,6 +657,7 @@ export function createKunciStore(db) {
     }
     reserveItems(partnerOrder)
     insertOrder(db, partnerOrder)
+    if (partnerOrder.paymentStatus === 'paid') commitReservation(order.orderId)
     return orderFromRow(db, db.prepare('SELECT * FROM orders WHERE order_id = ?').get(order.orderId))
   })
 
@@ -1291,6 +1292,30 @@ export function createKunciStore(db) {
     })()
   }
 
+  const markPartnerOrderPaid = db.transaction((orderId) => {
+    const row = db.prepare('SELECT * FROM orders WHERE order_id = ?').get(orderId)
+    if (!row || row.payment_status === 'creation_failed') {
+      throw storeError(404, 'Pesanan tidak ditemukan.', 'ORDER_NOT_FOUND')
+    }
+    if (row.source !== 'partner') {
+      throw storeError(400, 'Pembayaran pesanan online hanya dapat dikonfirmasi melalui Midtrans.', 'INVALID_ORDER_SOURCE')
+    }
+    if (row.fulfillment_status === 'Dibatalkan') {
+      throw storeError(409, 'Pesanan yang dibatalkan tidak dapat ditandai lunas.', 'ORDER_CANCELLED')
+    }
+    if (row.payment_status === 'paid') return orderFromRow(db, row, true)
+    const now = new Date().toISOString()
+    db.prepare(`
+      UPDATE orders
+      SET payment_status = 'paid',
+          payment_method = COALESCE(payment_method, 'partner_direct'),
+          updated_at = ?
+      WHERE order_id = ?
+    `).run(now, orderId)
+    commitReservation(orderId)
+    return orderFromRow(db, db.prepare('SELECT * FROM orders WHERE order_id = ?').get(orderId), true)
+  })
+
   return {
     db,
     getVariant,
@@ -1357,6 +1382,7 @@ export function createKunciStore(db) {
       return orderFromRow(db, db.prepare('SELECT * FROM orders WHERE order_id = ?').get(orderId), true)
     },
     updateFulfillmentStatus,
+    markPartnerOrderPaid,
     persist(order) {
       const now = new Date().toISOString()
       db.prepare(`

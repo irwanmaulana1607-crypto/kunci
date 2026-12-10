@@ -622,3 +622,70 @@ test('search, status, and date filters work together', async (t) => {
   assert.equal(byOrderId.result.length, 1)
   assert.equal(byOrderId.result[0].orderId, first.result.orderId)
 })
+
+test('partner orders enter sales report when created as paid or marked paid, and cancelled/online orders cannot be marked manually', async (t) => {
+  const { baseUrl, store } = await startAdminServer(t)
+  await addStock(baseUrl, 'keripik-kentang-250g', 10)
+  const partner = await registerPartner(baseUrl, 'Mitra Lunas')
+
+  const initialSales = await request(baseUrl, '/sales')
+  assert.equal(initialSales.result.paidOrderCount, 0)
+  assert.equal(initialSales.result.paidSales, 0)
+
+  const unpaidOrder = await request(baseUrl, '/orders', {
+    method: 'POST',
+    body: { partnerId: partner.result.id, items: [{ variantId: 'keripik-kentang-250g', quantity: 2 }] },
+  })
+  assert.equal(unpaidOrder.response.status, 201)
+  assert.equal(unpaidOrder.result.paymentStatus, 'unpaid')
+
+  const paidOnCreate = await request(baseUrl, '/orders', {
+    method: 'POST',
+    body: {
+      partnerId: partner.result.id,
+      paymentStatus: 'paid',
+      items: [{ variantId: 'keripik-kentang-250g', quantity: 1 }],
+    },
+  })
+  assert.equal(paidOnCreate.response.status, 201)
+  assert.equal(paidOnCreate.result.paymentStatus, 'paid')
+
+  const afterCreateSales = await request(baseUrl, '/sales')
+  assert.equal(afterCreateSales.result.paidOrderCount, 1)
+  assert.equal(afterCreateSales.result.paidSales, 20000)
+
+  const marked = await request(baseUrl, `/orders/${unpaidOrder.result.orderId}/payment`, { method: 'PATCH' })
+  assert.equal(marked.response.status, 200)
+  assert.equal(marked.result.paymentStatus, 'paid')
+
+  const afterMarkSales = await request(baseUrl, '/sales')
+  assert.equal(afterMarkSales.result.paidOrderCount, 2)
+  assert.equal(afterMarkSales.result.paidSales, 60000)
+
+  const summary = await request(baseUrl, '/summary')
+  assert.equal(summary.result.paidOrderCount, 2)
+  assert.equal(summary.result.paidSales, 60000)
+
+  const cancelledOrder = await request(baseUrl, '/orders', {
+    method: 'POST',
+    body: { partnerId: partner.result.id, items: [{ variantId: 'keripik-kentang-250g', quantity: 1 }] },
+  })
+  await request(baseUrl, `/orders/${cancelledOrder.result.orderId}/status`, { method: 'PATCH', body: { status: 'Dibatalkan' } })
+  const markCancelled = await request(baseUrl, `/orders/${cancelledOrder.result.orderId}/payment`, { method: 'PATCH' })
+  assert.equal(markCancelled.response.status, 409)
+
+  store.createPaymentOrder({
+    orderId: 'KUNCI-ONLINE-TEST-01',
+    checkoutId: randomUUID(),
+    requestHash: 'hash',
+    source: 'online',
+    amount: 20000,
+    items: [{ variantId: 'keripik-kentang-250g', productId: 'keripik-kentang', name: 'Keripik Kentang', variantLabel: '250 gram', quantity: 1, unitPrice: 20000 }],
+    customer: { firstName: 'Budi', lastName: 'Santoso', email: 'budi@example.test', phone: '08123456789', address: 'Jl. Merdeka 10', city: 'Bandung', postalCode: '40111' },
+    paymentStatus: 'awaiting_payment',
+    fulfillmentStatus: 'Baru',
+    createdAt: new Date().toISOString(),
+  })
+  const markOnline = await request(baseUrl, '/orders/KUNCI-ONLINE-TEST-01/payment', { method: 'PATCH' })
+  assert.equal(markOnline.response.status, 400)
+})

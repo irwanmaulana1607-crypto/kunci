@@ -181,6 +181,7 @@ function PartnerOrderForm({ products, partners, onCreate, onClose, onManagePartn
   const [partnerId, setPartnerId] = useState(activePartners[0]?.id || '')
   const [email, setEmail] = useState('')
   const [notes, setNotes] = useState('')
+  const [paymentStatus, setPaymentStatus] = useState('unpaid')
   const [items, setItems] = useState([{ variantId: variants[0]?.variantId || '', quantity: 1 }])
   const [busy, setBusy] = useState(false)
   const [formError, setFormError] = useState('')
@@ -196,7 +197,7 @@ function PartnerOrderForm({ products, partners, onCreate, onClose, onManagePartn
     setBusy(true)
     setFormError('')
     try {
-      await onCreate({ partnerId, email, notes, items })
+      await onCreate({ partnerId, email, notes, paymentStatus, items })
     } catch (error) {
       setFormError(error.message)
       setBusy(false)
@@ -251,6 +252,12 @@ function PartnerOrderForm({ products, partners, onCreate, onClose, onManagePartn
           })}
           <button type="button" onClick={() => setItems((current) => [...current, { variantId: variants[0]?.variantId || '', quantity: 1 }])} className="rounded-full border px-4 py-2 text-sm font-bold">+ Tambah item</button>
         </div>
+        <label className="block text-sm font-bold">Status pembayaran
+          <select value={paymentStatus} onChange={(event) => setPaymentStatus(event.target.value)} className="mt-1 w-full rounded-lg border bg-white px-3 py-2 font-normal">
+            <option value="unpaid">Belum dibayar (piutang)</option>
+            <option value="paid">Sudah lunas (masuk ke laporan penjualan)</option>
+          </select>
+        </label>
         <label className="block text-sm font-bold">Catatan
           <textarea maxLength="500" rows="2" value={notes} onChange={(event) => setNotes(event.target.value)} className="mt-1 w-full rounded-lg border px-3 py-2 font-normal" />
         </label>
@@ -376,7 +383,7 @@ function PartnerManagement({ partners, onCreate, onUpdate }) {
   )
 }
 
-function OrderDetails({ order, onUpdateStatus }) {
+function OrderDetails({ order, onUpdateStatus, onMarkPartnerPaid, onSyncOnlinePayment }) {
   if (!order) return <div className="rounded-2xl border border-dashed border-kunci-ink/25 p-8 text-sm text-kunci-ink/60">Pilih pesanan untuk melihat rinciannya.</div>
   const customerName = order.customer.name || [order.customer.firstName, order.customer.lastName].filter(Boolean).join(' ')
   const nextStatuses = NEXT_STATUSES[order.fulfillmentStatus] || []
@@ -423,6 +430,36 @@ function OrderDetails({ order, onUpdateStatus }) {
           )}
         </section>
       )}
+      <div className="mt-4">
+        <p className="text-xs font-bold uppercase tracking-[.2em] text-kunci-ink/55">Pembayaran</p>
+        <div className="mt-2 flex flex-wrap gap-2">
+          {order.source === 'partner' && order.paymentStatus !== 'paid' && order.fulfillmentStatus !== 'Dibatalkan' && (
+            <button
+              type="button"
+              onClick={() => {
+                if (window.confirm(`Tandai pesanan mitra ${order.orderId} sebagai lunas? Total pesanan akan masuk ke laporan penjualan.`)) {
+                  void onMarkPartnerPaid(order.orderId)
+                }
+              }}
+              className="rounded-full bg-emerald-700 px-4 py-2 text-xs font-bold text-white"
+            >
+              Tandai lunas
+            </button>
+          )}
+          {order.source === 'online' && order.paymentStatus !== 'paid' && order.paymentStatus !== 'creation_failed' && (
+            <button
+              type="button"
+              onClick={() => void onSyncOnlinePayment(order.orderId)}
+              className="rounded-full border border-kunci-ink/25 px-3 py-2 text-xs font-bold"
+            >
+              Periksa status Midtrans
+            </button>
+          )}
+          {order.paymentStatus === 'paid' && (
+            <p className="text-xs font-semibold text-emerald-800">Pembayaran lunas dan sudah dihitung di laporan penjualan.</p>
+          )}
+        </div>
+      </div>
       <div className="mt-4">
         <p className="text-xs font-bold uppercase tracking-wider text-kunci-ink/55">Ubah status pesanan</p>
         <div className="mt-2 flex flex-wrap gap-2">
@@ -703,6 +740,37 @@ export default function Admin({ user, onLogout }) {
       )
       setSelectedOrder(order)
       await reloadOrders()
+    } catch (requestError) {
+      setError(requestError.message)
+    }
+  }
+
+  const markPartnerOrderPaid = async (orderId) => {
+    try {
+      const order = await runAction(
+        () => api(`/api/admin/orders/${encodeURIComponent(orderId)}/payment`, {
+          method: 'PATCH',
+        }),
+        'Pembayaran pesanan mitra ditandai lunas dan masuk ke laporan penjualan.',
+      )
+      setSelectedOrder(order)
+      await reloadOrders()
+    } catch (requestError) {
+      setError(requestError.message)
+    }
+  }
+
+  const syncOnlinePayment = async (orderId) => {
+    try {
+      const status = await runAction(
+        () => api(`/api/payments/status/${encodeURIComponent(orderId)}`),
+        'Status pembayaran Midtrans diperiksa.',
+      )
+      await openOrder(orderId)
+      await reloadOrders()
+      if (status.paymentStatus === 'paid') {
+        setNotice('Pembayaran Midtrans terkonfirmasi lunas dan masuk ke laporan penjualan.')
+      }
     } catch (requestError) {
       setError(requestError.message)
     }
@@ -1057,7 +1125,7 @@ export default function Admin({ user, onLogout }) {
                     ))}
                     {orders.length === 0 && <div className="rounded-2xl border border-dashed border-kunci-ink/25 p-8 text-center text-sm text-kunci-ink/60">Tidak ada pesanan yang cocok dengan pencarian/filter.</div>}
                   </div>
-                  <OrderDetails order={selectedOrder} onUpdateStatus={updateOrderStatus} />
+                  <OrderDetails order={selectedOrder} onUpdateStatus={updateOrderStatus} onMarkPartnerPaid={markPartnerOrderPaid} onSyncOnlinePayment={syncOnlinePayment} />
                 </div>
               </section>
             )}

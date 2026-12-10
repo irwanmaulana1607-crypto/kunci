@@ -431,6 +431,13 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
         seen.add(item.variantId)
         return { variantId: item.variantId, quantity: item.quantity }
       })
+      let paymentStatus = 'unpaid'
+      if (body.paymentStatus !== undefined) {
+        if (body.paymentStatus !== 'unpaid' && body.paymentStatus !== 'paid') {
+          throw invalid('Status pembayaran pesanan mitra tidak valid.')
+        }
+        paymentStatus = body.paymentStatus
+      }
       const items = await store.resolveItems(requestItems)
       const amount = items.reduce((total, item) => total + item.unitPrice * item.quantity, 0)
       const order = await store.createPartnerOrder({
@@ -441,7 +448,8 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
         notes,
         items,
         amount,
-        paymentStatus: 'unpaid',
+        paymentStatus,
+        paymentMethod: paymentStatus === 'paid' ? 'partner_direct' : null,
         fulfillmentStatus: 'Baru',
         createdAt: new Date().toISOString(),
         createdBy: request.adminUser.id,
@@ -449,6 +457,7 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
       await store.writeAuditLog(request.adminUser.id, 'order.created', 'order', order.orderId, {
         amount: order.amount,
         itemCount: order.items.length,
+        paymentStatus: order.paymentStatus,
       })
       response.status(201).json(order)
     } catch (error) {
@@ -480,6 +489,27 @@ export function createAdminRouter({ store, auth, loginLimiter }) {
         await store.writeAuditLog(request.adminUser.id, 'order.status_changed', 'order', order.orderId, {
           from: previous.fulfillmentStatus,
           to: order.fulfillmentStatus,
+        })
+      }
+      response.json(order)
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  router.patch('/orders/:orderId/payment', requirePermission('orders:write'), async (request, response, next) => {
+    try {
+      if (!ORDER_ID_PATTERN.test(request.params.orderId)) throw invalid('Nomor pesanan tidak valid.')
+      const previous = await store.getOrderDetail(request.params.orderId)
+      if (!previous || previous.paymentStatus === 'creation_failed') {
+        throw storeError(404, 'Pesanan tidak ditemukan.', 'ORDER_NOT_FOUND')
+      }
+      const order = await store.markPartnerOrderPaid(request.params.orderId)
+      if (previous.paymentStatus !== order.paymentStatus) {
+        await store.writeAuditLog(request.adminUser.id, 'order.payment_marked_paid', 'order', order.orderId, {
+          from: previous.paymentStatus,
+          to: order.paymentStatus,
+          amount: order.amount,
         })
       }
       response.json(order)
